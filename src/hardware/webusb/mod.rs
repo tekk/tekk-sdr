@@ -1,0 +1,142 @@
+pub mod airspy;
+pub mod hackrf;
+pub mod plutosdr;
+pub mod rtlsdr;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsbDeviceInfo {
+    pub id: u32,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub product_name: String,
+    #[serde(default)]
+    pub manufacturer_name: String,
+    #[serde(default)]
+    pub serial_number: String,
+}
+
+impl UsbDeviceInfo {
+    pub fn display_label(&self) -> String {
+        if self.serial_number.is_empty() {
+            format!(
+                "{} ({:04x}:{:04x})",
+                self.product_name, self.vendor_id, self.product_id
+            )
+        } else {
+            format!(
+                "{} [{}] ({:04x}:{:04x})",
+                self.product_name, self.serial_number, self.vendor_id, self.product_id
+            )
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimedUsbInterface {
+    pub interface_number: u8,
+    pub bulk_in_ep: u8,
+    pub bulk_out_ep: u8,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub mod io {
+    use super::{ClaimedUsbInterface, UsbDeviceInfo};
+    use crate::hardware::js_bridge::{self, format_js_err};
+
+    pub async fn request_device(filters_json: &str) -> Result<UsbDeviceInfo, String> {
+        let val = js_bridge::js_webusb_request_device(filters_json)
+            .await
+            .map_err(format_js_err)?;
+        let json = val.as_string().ok_or("Invalid WebUSB device JSON")?;
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+
+    pub async fn list_paired() -> Result<Vec<UsbDeviceInfo>, String> {
+        let val = js_bridge::js_webusb_list_paired()
+            .await
+            .map_err(format_js_err)?;
+        let json = val.as_string().unwrap_or_else(|| "[]".to_string());
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+
+    pub async fn open_and_claim(
+        dev_id: u32,
+        config_value: u8,
+        preferred_interface: u8,
+        alt_setting: i32,
+    ) -> Result<ClaimedUsbInterface, String> {
+        let val = js_bridge::js_webusb_open_and_claim(
+            dev_id,
+            config_value,
+            preferred_interface,
+            alt_setting,
+        )
+        .await
+        .map_err(format_js_err)?;
+        let json = val.as_string().ok_or("Invalid claim response")?;
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+
+    pub async fn vendor_in(
+        dev_id: u32,
+        request: u8,
+        value: u16,
+        index: u16,
+        length: u16,
+    ) -> Result<Vec<u8>, String> {
+        let val =
+            js_bridge::js_webusb_control_in(dev_id, "vendor", "device", request, value, index, length)
+                .await
+                .map_err(format_js_err)?;
+        Ok(js_sys::Uint8Array::new(&val).to_vec())
+    }
+
+    pub async fn vendor_iface_out(
+        dev_id: u32,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<(), String> {
+        js_bridge::js_webusb_control_out(dev_id, "vendor", "interface", request, value, index, data)
+            .await
+            .map_err(format_js_err)
+    }
+
+    pub async fn vendor_out(
+        dev_id: u32,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<(), String> {
+        js_bridge::js_webusb_control_out(dev_id, "vendor", "device", request, value, index, data)
+            .await
+            .map_err(format_js_err)
+    }
+
+    pub async fn bulk_in(dev_id: u32, ep: u8, length: u32) -> Result<Vec<u8>, String> {
+        let val = js_bridge::js_webusb_bulk_in(dev_id, ep, length)
+            .await
+            .map_err(format_js_err)?;
+        Ok(js_sys::Uint8Array::new(&val).to_vec())
+    }
+
+    pub async fn bulk_out(dev_id: u32, ep: u8, data: &[u8]) -> Result<(), String> {
+        js_bridge::js_webusb_bulk_out(dev_id, ep, data)
+            .await
+            .map_err(format_js_err)
+    }
+
+    pub async fn close(dev_id: u32) {
+        let _ = js_bridge::js_webusb_close(dev_id).await;
+    }
+
+    pub async fn disconnect(dev_id: u32) {
+        let _ = js_bridge::js_webusb_disconnect(dev_id).await;
+    }
+}

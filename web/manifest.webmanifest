@@ -1,0 +1,17 @@
+{
+  "name": "TekkSDR",
+  "short_name": "TekkSDR",
+  "description": "SDR++-style Software Defined Radio in Rust & WebAssembly (WebUSB + Local Network SDRs & USRP)",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#131518",
+  "theme_color": "#17191c",
+  "isolated_storage": true,
+  "permissions_policy": {
+    "usb": ["self"],
+    "direct-sockets": ["self"],
+    "cross-origin-isolated": ["self"]
+  }
+}

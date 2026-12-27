@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TekkSDR: browser-native SDR in Rust &amp; WebAssembly</title>
+<meta name="description" content="TekkSDR is a Software-Defined Radio console modelled after SDR++ that runs directly in your browser with Rust, WebAssembly, WebGL2, WebUSB, and network SDR drivers.">
+<meta name="theme-color" content="#07080a">
+<link rel="canonical" href="https://sdr.om7tek.com/">
+<meta property="og:title" content="TekkSDR">
+<meta property="og:description" content="SDR++-style Software-Defined Radio in a browser tab. Written from scratch in Rust &amp; WebAssembly with direct WebUSB and network SDR drivers.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://sdr.om7tek.com/">
+<meta property="og:site_name" content="TekkSDR">
+<meta property="og:image" content="https://sdr.om7tek.com/img/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"TekkSDR","description":"Browser-native Software-Defined Radio receiver written in Rust, WebAssembly, WebGL2, WebUSB, and WebAudio.","url":"https://sdr.om7tek.com/","installUrl":"https://sdr.om7tek.com/demo/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web Browser (Chrome, Edge, Chromium, Brave)","isAccessibleForFree":true,"author":{"@type":"Person","name":"OM7TEK","url":"https://om7tek.com"}}</script>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@500;600&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/site.css?v=1">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="wrap head-row">
+    <a class="brand" href="/">
+      <svg class="logo" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
+        <circle cx="60" cy="60" r="39" fill="none" stroke="#9AA3AE" stroke-width="13"/>
+        <g stroke="#4DA3FF" stroke-width="5" stroke-linecap="round">
+          <line x1="35" y1="75" x2="35" y2="65"/>
+          <line x1="45" y1="75" x2="45" y2="54"/>
+          <line x1="55" y1="75" x2="55" y2="38"/>
+          <line x1="65" y1="75" x2="65" y2="47"/>
+          <line x1="75" y1="75" x2="75" y2="58"/>
+          <line x1="85" y1="75" x2="85" y2="67"/>
+        </g>
+        <line x1="55" y1="30" x2="55" y2="85" stroke="#FF5454" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+      <span>TekkSDR</span>
+    </a>
+    <nav aria-label="Main">
+      <ul>
+        <li><a href="#features">Features</a></li>
+        <li><a href="#hardware">Hardware</a></li>
+        <li><a href="#location">Frequencies</a></li>
+        <li><a href="#setup">WebUSB Setup</a></li>
+      </ul>
+      <ul class="nav-out">
+        <li><a class="demo-pill" href="/demo/">Live Demo</a></li>
+        <li><a href="https://om7tek.com">OM7TEK</a></li>
+        <li><a href="https://github.com/tekk/tekk-sdr">Source</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<script>document.documentElement.classList.add("js")</script>
+
+<section class="story wrap">
+  <div class="story-screen" aria-hidden="true">
+    <div class="story-frame">
+      <div class="frame-bar">
+        <span class="frame-status">
+          <span class="live-dot"></span>
+          <span id="frame-status-text">98.200 MHz · RTL-SDR Blog v3 · 2.40 MS/s LIVE</span>
+        </span>
+        <div class="frame-tabs" role="toolbar" aria-label="Preview screens">
+          <button type="button" class="frame-tab on" data-ch="hero">LIVE</button>
+          <button type="button" class="frame-tab" data-ch="webusb">USB</button>
+          <button type="button" class="frame-tab" data-ch="demod">WFM</button>
+          <button type="button" class="frame-tab" data-ch="geo">GEO</button>
+          <button type="button" class="frame-tab" data-ch="sat">SAT</button>
+        </div>
+      </div>
+      <div class="frame-stage">
+        <img class="layer on" data-ch="hero" src="/img/hero-live-rf.webp" alt="TekkSDR streaming live 2.40 MS/s RF from an RTL-SDR Blog v3 over WebUSB" width="1200" height="960">
+        <img class="layer" data-ch="webusb" src="/img/ch-webusb-source.webp" alt="TekkSDR WebUSB pairing, refresh, and disconnect controls in the Source panel" width="1200" height="960" loading="lazy">
+        <img class="layer" data-ch="demod" src="/img/ch-wfm-banska-bystrica.webp" alt="TekkSDR tuned to 98.700 MHz WFM Stereo with FM Broadcast band plan overlay" width="1200" height="960" loading="lazy">
+        <img class="layer" data-ch="geo" src="/img/ch-freq-manager.webp" alt="Location-aware Frequency Manager populated with 56 local Amateur Radio channels" width="1200" height="960" loading="lazy">
+        <img class="layer" data-ch="sat" src="/img/ch-webusb-source.webp" alt="TekkSDR tuned to 403.000 MHz Radiosondes band plan with SHMU Ganovce RS41 bookmark" width="1200" height="960" loading="lazy">
+      </div>
+    </div>
+  </div>
+
+  <div class="story-text">
+    <header class="chapter hero-copy" data-ch="hero">
+      <p class="kicker"><span>RUST · WEBASSEMBLY · WEBGL2</span> BROWSER SDR</p>
+      <h1>TekkSDR</h1>
+      <p class="lead">A Software-Defined Radio workstation modelled after SDR++, written from scratch in Rust and WebAssembly. Plug in a USB dongle over WebUSB or connect to a network radio &mdash; no native build, no installers.</p>
+      <div class="actions">
+        <a class="btn solid" href="/demo/">Launch Live Demo</a>
+        <a class="btn" href="#hardware">Supported radios</a>
+      </div>
+      <p class="hero-note">Every screen here is TekkSDR's own, captured live from the WebGL2 engine running in Chromium.</p>
+    </header>
+
+    <section class="chapter" data-ch="webusb">
+      <img class="ch-poster" src="/img/ch-webusb-source.webp" alt="" width="600" height="480" loading="lazy">
+      <p class="kicker">Direct Hardware</p>
+      <h2>USB dongles, straight into the tab</h2>
+      <p>Pair an RTL-SDR Blog v3/v4, HackRF One, Airspy R2/Mini, or ADALM-Pluto right from the Source module. Six pipelined bulk URBs feed raw IQ directly into the WebAssembly DSP ring buffer, with one-click refresh and instant WebUSB disconnect.</p>
+    </section>
+
+    <section class="chapter" data-ch="demod">
+      <img class="ch-poster" src="/img/ch-wfm-banska-bystrica.webp" alt="" width="600" height="480" loading="lazy">
+      <p class="kicker">DSP &amp; Audio</p>
+      <h2>SDR++ muscle memory, at 60 fps</h2>
+      <p>Roll the wheel over any digit of the 10-digit VFO, drag the passband skirt on the FFT, and listen through a low-latency <code>AudioWorklet</code> sink. Includes 19 kHz pilot-locked stereo WFM, NFM, AM, USB, LSB, CW, and raw IQ.</p>
+    </section>
+
+    <section class="chapter" data-ch="geo">
+      <img class="ch-poster" src="/img/ch-freq-manager.webp" alt="" width="600" height="480" loading="lazy">
+      <p class="kicker">Location-Aware</p>
+      <h2>Your city's spectrum, pre-loaded</h2>
+      <p>On startup, TekkSDR resolves your approximate city and populates Frequency Manager with nearby ICAO airport tower channels, local 2m/70cm repeaters, regional FM &amp; DAB+ transmitters, and licence-free PMR/FRS/ISM frequencies.</p>
+    </section>
+
+    <section class="chapter" data-ch="sat">
+      <img class="ch-poster" src="/img/ch-webusb-source.webp" alt="" width="600" height="480" loading="lazy">
+      <p class="kicker">Space &amp; Network</p>
+      <h2>Satellites, sondes, and remote radios</h2>
+      <p>Dedicated <b>Amateur Radio</b> and <b>Satellites</b> lists track ISS, Meteor-M LRPT, NOAA APT, hemisphere-matched QO-100 / GOES / GK-2A downlinks, and national RS41 weather balloons &mdash; locally over USB or remotely via <code>rtl_tcp</code>, SpyServer, Pluto <code>iiod</code>, and USRP / UHD.</p>
+    </section>
+  </div>
+</section>
+
+<div class="wrap">
+  <section class="figures" aria-label="Project figures">
+    <div class="figure">
+      <b>0 install</b>
+      <span>Pure Rust compiled to <code>wasm32-unknown-unknown</code> + WebGL2 + AudioWorklet</span>
+    </div>
+    <div class="figure">
+      <b>9 drivers</b>
+      <span>4 direct WebUSB SDR drivers &amp; 5 network SDR protocols</span>
+    </div>
+    <div class="figure">
+      <b>7 modes</b>
+      <span>WFM Stereo PLL, NFM, AM, USB, LSB, CW, and RAW IQ</span>
+    </div>
+    <div class="figure">
+      <b>6 groups</b>
+      <span>180+ location-tailored presets across FM, Air, Ham, Satellites &amp; ISM</span>
+    </div>
+  </section>
+
+  <section class="feature" id="features">
+    <div class="prose">
+      <p class="kicker">Interface &amp; DSP</p>
+      <h2>Six fixed modules, one familiar workflow</h2>
+      <p>TekkSDR keeps the classic SDR++ Dark Dear ImGui layout intact: a 10-digit interactive VFO, live SNR bar, split FFT spectrum and circular GPU texture waterfall on the right, and six collapsible modules in fixed order on the left.</p>
+      <ul>
+        <li><b>Interactive 10-digit VFO:</b> hover any digit and <kbd>Scroll</kbd> or <kbd>Left-Click</kbd> to step up, <kbd>Right-Click</kbd> to step down, with automatic SDR++ offset tuning inside the passband.</li>
+        <li><b>GPU spectrum &amp; waterfall:</b> 2048 to 16384-point Blackman-Harris / Hann / Hamming / Flat-Top FFT up to 120 fps, zoom up to 32x, DC spike removal, peak hold, and 5 colormaps (Classic SDR++, Turbo, Viridis, Inferno, Plasma).</li>
+        <li><b>Analog demodulators:</b> WFM with 19 kHz pilot PLL stereo decoder and 50/75 &micro;s de-emphasis, NFM, AM with carrier DC block, Weaver/complex-bandpass USB, LSB, CW with tunable pitch, AGC, and dBFS squelch.</li>
+        <li><b>Built-in WAV Recorder:</b> capture <code>Int16</code> or <code>Float32</code> demodulated audio (with squelch-gated silence skip) or raw complex baseband IQ directly to disk.</li>
+      </ul>
+    </div>
+    <div class="shots">
+      <figure class="screen">
+        <img src="/img/hero-live-rf.webp" alt="TekkSDR streaming live FM broadcast spectrum and waterfall at 2.40 MS/s" width="1200" height="960" loading="lazy">
+        <figcaption>Live 2.40 MS/s RTL-SDR Blog v3 capture with Classic SDR++ colormap and AudioWorklet stereo meters.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="feature flip" id="location">
+    <div class="prose">
+      <p class="kicker">Frequency Manager</p>
+      <h2>Local frequencies that match where you sit</h2>
+      <p>Instead of static placeholder bookmarks, TekkSDR combines approximate IP/timezone location with live OpenStreetMap Overpass queries, OurAirports ATC data, and the global HearHam repeater directory at the Cloudflare edge.</p>
+      <ul>
+        <li><b>FM Broadcast:</b> local city transmitter towers, DAB+ Band III multiplexes, and regional high-power MW/LW/time references.</li>
+        <li><b>Aviation &amp; Marine:</b> VHF Tower, Approach, ATIS, and Info frequencies for the 8 nearest ICAO aerodromes within 130 km, national FIR Radar/VOLMET, ACARS, VDL2, ADS-B, and Marine/Danube VHF.</li>
+        <li><b>Amateur Radio:</b> live nearby 2m &amp; 70cm FM/DMR/C4FM repeaters within 125 km, regional calling &amp; SOTA simplex, APRS, country 80m/40m SSB nets, and global HF FT8/JS8/WSPR/SSTV centers.</li>
+        <li><b>Satellites &amp; ISM:</b> ISS, Meteor-M N2-3/4, NOAA APT, longitude-aware QO-100 / GOES / GK-2A downlinks, national RS41 weather radiosondes, PMR446 / FRS / shared VHF-UHF, LoRaWAN, and Meshtastic.</li>
+      </ul>
+    </div>
+    <div class="shots">
+      <figure class="screen">
+        <img src="/img/ch-freq-manager.webp" alt="Frequency Manager showing full-width stretched rows for local OM0 repeaters" width="1200" height="960" loading="lazy">
+        <figcaption>Full-width stretched Frequency Manager list with live per-group channel count and band-plan overlay.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="section" id="hardware">
+    <div class="prose">
+      <p class="kicker">Supported Hardware</p>
+      <h2>USB dongles and network SDR servers</h2>
+      <p>WebUSB drivers speak vendor control and bulk transfers directly from WebAssembly in Chromium-based browsers over HTTPS. Network drivers connect over WebSocket proxies, Direct Sockets (IWA), or the included <code>server.py</code> local gateway.</p>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hardware / Protocol</th>
+            <th>Transport</th>
+            <th>Sample Formats &amp; Tuning</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="em">RTL-SDR (RTL2832U + R820T/R828D)</td>
+            <td><span class="badge">WebUSB</span></td>
+            <td><code>uint8</code> IQ · 250 kS/s &ndash; 3.2 MS/s</td>
+            <td>RTL-SDR Blog v3/v4, bias-tee GPIO, hardware &amp; digital AGC, PPM correction</td>
+          </tr>
+          <tr>
+            <td class="em">HackRF One</td>
+            <td><span class="badge">WebUSB</span></td>
+            <td><code>int8</code> IQ · 2 &ndash; 20 MS/s</td>
+            <td>1 MHz &ndash; 6 GHz, RF amp, LNA (0&ndash;40 dB), baseband VGA (0&ndash;62 dB), bias-tee</td>
+          </tr>
+          <tr>
+            <td class="em">Airspy R2 / Airspy Mini</td>
+            <td><span class="badge">WebUSB</span></td>
+            <td><code>int16</code> real IF + half-band DDC</td>
+            <td>24 &ndash; 1750 MHz, LNA / Mixer / VGA gain control and hardware AGC</td>
+          </tr>
+          <tr>
+            <td class="em">ADALM-Pluto (PlutoSDR)</td>
+            <td><span class="badge">WebUSB</span> <span class="badge net">Network</span></td>
+            <td><code>int16</code> IQ · 521 kS/s &ndash; 6 MS/s</td>
+            <td>AD9361/AD9363 70 MHz &ndash; 6 GHz via USB bulk or <code>iiod</code> TCP 30431</td>
+          </tr>
+          <tr>
+            <td class="em">Ettus USRP &amp; MicroPhase ANTSDR</td>
+            <td><span class="badge net">Network</span></td>
+            <td><code>cs16</code> IQ · UHD bridge</td>
+            <td>B2x0 / N2x0 / X3x0 / ANTSDR E200 &amp; E310 via <code>server.py</code> <code>/ws/usrp</code></td>
+          </tr>
+          <tr>
+            <td class="em">rtl_tcp / SpyServer / SoapyRemote</td>
+            <td><span class="badge net">Network</span></td>
+            <td><code>uint8</code> / <code>int16</code> / <code>cs16</code> IQ</td>
+            <td>Connect to remote LAN/WAN receivers over WebSocket or local TCP gateway</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section" id="setup">
+    <div class="prose">
+      <p class="kicker">Quickstart</p>
+      <h2>Using WebUSB on Linux, Windows, and macOS</h2>
+      <p>Open <a href="/demo/">sdr.om7tek.com/demo</a> in Chrome, Edge, Brave, or Chromium, pick your radio in <b>Source</b>, click <b>Pair USB SDR</b>, and press <kbd>Play</kbd>.</p>
+      <ul>
+        <li><b>macOS:</b> works out of the box once paired in Chrome's WebUSB prompt.</li>
+        <li><b>Windows:</b> bind the dongle to the standard <code>WinUSB</code> driver with Zadig (the same setup used by SDR++ and SDR#).</li>
+        <li><b>Linux:</b> unload the kernel DVB-T TV driver (<code>dvb_usb_rtl28xxu</code>) and grant user-space USB permissions via <code>udev</code>:</li>
+      </ul>
+      <pre><code># Detach the Linux DVB-T kernel module for the current session (RTL-SDR):
+sudo modprobe -r dvb_usb_rtl28xxu rtl2832 rtl2832_sdr
+
+# Grant non-root WebUSB access (RTL-SDR, HackRF, Airspy, PlutoSDR):
+cat &lt;&lt;'EOF' | sudo tee /etc/udev/rules.d/70-tekksdr-webusb.rules
+SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2838", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2832", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="60a1", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0456", ATTR{idProduct}=="b673", MODE="0660", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
+      <div class="callout">
+        <p><b>Local LAN &amp; USRP gateway:</b> To bridge raw-TCP LAN servers (<code>rtl_tcp</code>, <code>SpyServer</code>, <code>iiod</code>) or UHD/ANTSDR network radios locally, run <code>./server.py</code> from the repository on <code>127.0.0.1:18420</code>.</p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<section class="wrap closing">
+  <h2>Put your SDR receiver in a <span class="nowrap">browser tab.</span></h2>
+  <div class="actions">
+    <a class="btn solid" href="/demo/">Launch Live Demo</a>
+    <a class="btn" href="https://github.com/tekk/tekk-sdr">View on GitHub</a>
+  </div>
+  <p class="closing-more">Hosted at <a href="/demo/">sdr.om7tek.com/demo</a> &middot; Best in Chrome, Edge, or Brave for WebUSB.</p>
+</section>
+
+<script src="/assets/home.js" defer></script>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap foot-grid">
+    <div>
+      <a class="brand brand-small" href="/">
+        <svg class="logo" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
+          <circle cx="60" cy="60" r="39" fill="none" stroke="#9AA3AE" stroke-width="13"/>
+          <g stroke="#4DA3FF" stroke-width="5" stroke-linecap="round">
+            <line x1="35" y1="75" x2="35" y2="65"/>
+            <line x1="45" y1="75" x2="45" y2="54"/>
+            <line x1="55" y1="75" x2="55" y2="38"/>
+            <line x1="65" y1="75" x2="65" y2="47"/>
+            <line x1="75" y1="75" x2="75" y2="58"/>
+            <line x1="85" y1="75" x2="85" y2="67"/>
+          </g>
+          <line x1="55" y1="30" x2="55" y2="85" stroke="#FF5454" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+        <span>TekkSDR</span>
+      </a>
+      <p>Browser-native Software-Defined Radio written in Rust &amp; WebAssembly by <a href="https://om7tek.com">OM7TEK</a>. UI &amp; workflow inspired by SDR++; landing page layout adapted from the Ferrite design system.</p>
+      <div class="fine">
+        <p>Copyright 2026 OM7TEK &middot; sdr.om7tek.com</p>
+      </div>
+    </div>
+    <ul class="foot-links">
+      <li><a href="/demo/">Live Demo</a>: launch TekkSDR WebAssembly receiver</li>
+      <li><a href="#hardware">Supported Hardware</a>: WebUSB &amp; network SDR matrix</li>
+      <li><a href="#location">Frequency Manager</a>: automatic local RF presets</li>
+      <li><a href="#setup">WebUSB Setup</a>: Linux udev &amp; WinUSB instructions</li>
+      <li><a href="https://github.com/tekk/tekk-sdr">GitHub</a>: tekk/tekk-sdr repository</li>
+      <li><a href="https://om7tek.com">OM7TEK</a>: amateur radio &amp; RF engineering projects</li>
+    </ul>
+  </div>
+</footer>
+</body>
+</html>

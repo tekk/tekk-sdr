@@ -1,0 +1,1401 @@
+use egui::{Color32, CornerRadius, RichText, Stroke, StrokeKind, Ui};
+use serde::{Deserialize, Serialize};
+
+use crate::audio::AudioOutputEngine;
+use crate::colormaps::ColorMap;
+use crate::dsp::agc::AgcMode;
+use crate::dsp::demod::{DeemphasisMode, DemodConfig, DemodMode};
+use crate::dsp::fft::{FftWindow, SpectrumEngine};
+use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
+use crate::hardware::js_bridge;
+use crate::hardware::network::{usrp_uhd, TransportPreference};
+use crate::hardware::webusb::{airspy, hackrf, plutosdr, rtlsdr};
+use crate::hardware::{HardwareController, SourceKind, SourceSettings};
+use crate::recorder::{RecordMode, WavRecorder, WavSampleFormat};
+use crate::theme::{self, sdrpp_module_section};
+use crate::ui::spectrum::DisplaySettings;
+
+/// Fixed 6-module open/closed collapse state in strictly default SDR++ module order:
+/// 1. Source, 2. Radio, 3. Audio, 4. Display, 5. Frequency Manager, 6. Recorder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidebarCollapseState {
+    pub source_open: bool,
+    pub radio_open: bool,
+    pub audio_open: bool,
+    pub display_open: bool,
+    pub freq_mgr_open: bool,
+    pub recorder_open: bool,
+}
+
+impl Default for SidebarCollapseState {
+    fn default() -> Self {
+        Self {
+            source_open: true,
+            radio_open: true,
+            audio_open: true,
+            display_open: true,
+            freq_mgr_open: true,
+            recorder_open: true,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct SidebarActions {
+    pub source_gain_changed: bool,
+    pub auto_range_fft: bool,
+    pub clear_fft_peaks: bool,
+    pub apply_bookmark: Option<FrequencyBookmark>,
+    pub refresh_geo_frequencies: bool,
+    pub start_recording: bool,
+    pub stop_recording: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_sidebar(
+    ui: &mut Ui,
+    collapse: &mut SidebarCollapseState,
+    source_cfg: &mut SourceSettings,
+    hardware: &HardwareController,
+    demod_cfg: &mut DemodConfig,
+    stereo_locked: bool,
+    squelch_power_db: f32,
+    audio: &mut AudioOutputEngine,
+    display: &mut DisplaySettings,
+    freq_mgr: &mut FrequencyManagerState,
+    recorder: &mut WavRecorder,
+    vfo_freq_hz: u64,
+) -> SidebarActions {
+    let mut actions = SidebarActions::default();
+
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // ================================================================
+            // 1. SOURCE (Fixed slot #1)
+            // ================================================================
+            sdrpp_module_section(ui, "mod_source", "Source", &mut collapse.source_open, |ui| {
+                let is_running = hardware.is_running();
+
+                ui.add_enabled_ui(!is_running, |ui| {
+                    egui::ComboBox::from_id_salt("source_kind_combo")
+                        .width(ui.available_width())
+                        .selected_text(source_cfg.kind.label())
+                        .show_ui(ui, |ui| {
+                            for k in SourceKind::ALL {
+                                if ui
+                                    .selectable_value(&mut source_cfg.kind, k, k.label())
+                                    .changed()
+                                {
+                                    // Snap to a sensible default sample rate per hardware family
+                                    source_cfg.sample_rate_hz = match k {
+                                        SourceKind::RtlSdrUsb | SourceKind::RtlTcpNet => 2_400_000,
+                                        SourceKind::HackRfUsb => 8_000_000,
+                                        SourceKind::AirspyUsb => 3_000_000,
+                                        SourceKind::PlutoSdrUsb | SourceKind::PlutoIiodNet => {
+                                            2_400_000
+                                        }
+                                        SourceKind::UsrpUhdNet => 2_000_000,
+                                        SourceKind::SpyServerNet | SourceKind::SoapyRemoteNet => {
+                                            2_000_000
+                                        }
+                                    };
+                                }
+                            }
+                        });
+                });
+
+                ui.add_space(4.0);
+
+                if source_cfg.kind.is_webusb() {
+                    show_webusb_controls(ui, source_cfg, hardware, is_running, &mut actions);
+                } else {
+                    show_network_controls(ui, source_cfg, hardware, is_running, &mut actions);
+                }
+
+                ui.separator();
+                if ui
+                    .checkbox(&mut source_cfg.iq_invert, "IQ Invert")
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+
+                // Connection / error status footer
+                let hw = hardware.shared.borrow();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Status:").small().color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new(&hw.status_message)
+                            .small()
+                            .color(if hw.running {
+                                theme::PLAY_GREEN
+                            } else {
+                                theme::TEXT_PRIMARY
+                            }),
+                    );
+                });
+                if hw.running {
+                    ui.label(
+                        RichText::new(format!("Transport: {}", hw.active_transport_label))
+                            .small()
+                            .color(theme::ACCENT_CYAN),
+                    );
+                }
+                if let Some(err) = &hw.last_error {
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(46, 20, 23))
+                        .stroke(Stroke::new(1.0, theme::STOP_RED))
+                        .corner_radius(CornerRadius::same(2))
+                        .inner_margin(6.0)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(err)
+                                    .small()
+                                    .color(Color32::from_rgb(245, 185, 188)),
+                            );
+                        });
+                }
+            });
+
+            // ================================================================
+            // 2. RADIO (Fixed slot #2)
+            // ================================================================
+            sdrpp_module_section(ui, "mod_radio", "Radio", &mut collapse.radio_open, |ui| {
+                // 2-row SDR++ mode grid (WFM, NFM, AM, USB / LSB, CW, RAW)
+                ui.columns(4, |cols| {
+                    for (idx, mode) in [
+                        DemodMode::Wfm,
+                        DemodMode::Nfm,
+                        DemodMode::Am,
+                        DemodMode::Usb,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if cols[idx]
+                            .selectable_label(demod_cfg.mode == mode, mode.label())
+                            .clicked()
+                            && demod_cfg.mode != mode
+                        {
+                            demod_cfg.mode = mode;
+                            demod_cfg.bandwidth_hz = mode.default_bandwidth_hz();
+                            demod_cfg.snap_interval_hz = mode.default_snap_hz();
+                        }
+                    }
+                });
+                ui.columns(4, |cols| {
+                    for (idx, mode) in [DemodMode::Lsb, DemodMode::Cw, DemodMode::Raw]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if cols[idx]
+                            .selectable_label(demod_cfg.mode == mode, mode.label())
+                            .clicked()
+                            && demod_cfg.mode != mode
+                        {
+                            demod_cfg.mode = mode;
+                            demod_cfg.bandwidth_hz = mode.default_bandwidth_hz();
+                            demod_cfg.snap_interval_hz = mode.default_snap_hz();
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
+                let (min_bw, max_bw) = demod_cfg.mode.bandwidth_limits_hz();
+                demod_cfg.bandwidth_hz = demod_cfg.bandwidth_hz.clamp(min_bw, max_bw);
+
+                ui.horizontal(|ui| {
+                    ui.label("Bandwidth");
+                    ui.add(
+                        egui::Slider::new(&mut demod_cfg.bandwidth_hz, min_bw..=max_bw)
+                            .suffix(" Hz")
+                            .logarithmic(max_bw / min_bw > 15.0),
+                    );
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Snap Interval");
+                    ui.add(
+                        egui::DragValue::new(&mut demod_cfg.snap_interval_hz)
+                            .speed(100.0)
+                            .range(1..=1_000_000)
+                            .suffix(" Hz"),
+                    );
+                });
+
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut demod_cfg.squelch_enabled, "Squelch");
+                    ui.add_enabled(
+                        demod_cfg.squelch_enabled,
+                        egui::Slider::new(&mut demod_cfg.squelch_db, -110.0..=0.0).suffix(" dB"),
+                    );
+                });
+                if demod_cfg.squelch_enabled {
+                    ui.label(
+                        RichText::new(format!("Channel level: {squelch_power_db:.1} dBFS"))
+                            .small()
+                            .color(theme::TEXT_MUTED),
+                    );
+                }
+
+                ui.separator();
+
+                match demod_cfg.mode {
+                    DemodMode::Wfm => {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut demod_cfg.wfm_stereo, "Stereo");
+                            if demod_cfg.wfm_stereo {
+                                let (txt, col) = if stereo_locked {
+                                    ("● PILOT 19k", theme::PLAY_GREEN)
+                                } else {
+                                    ("○ MONO", theme::TEXT_MUTED)
+                                };
+                                ui.label(RichText::new(txt).small().color(col));
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("De-emphasis");
+                            egui::ComboBox::from_id_salt("wfm_deemph")
+                                .selected_text(demod_cfg.deemphasis.label())
+                                .show_ui(ui, |ui| {
+                                    for d in DeemphasisMode::ALL {
+                                        ui.selectable_value(&mut demod_cfg.deemphasis, d, d.label());
+                                    }
+                                });
+                        });
+                    }
+                    DemodMode::Nfm => {
+                        ui.checkbox(&mut demod_cfg.nfm_deemphasis, "FM Audio De-emphasis");
+                    }
+                    DemodMode::Am | DemodMode::Usb | DemodMode::Lsb => {
+                        ui.horizontal(|ui| {
+                            ui.label("AGC");
+                            egui::ComboBox::from_id_salt("radio_agc_combo")
+                                .selected_text(demod_cfg.agc_mode.label())
+                                .show_ui(ui, |ui| {
+                                    for m in AgcMode::ALL {
+                                        ui.selectable_value(&mut demod_cfg.agc_mode, m, m.label());
+                                    }
+                                });
+                        });
+                    }
+                    DemodMode::Cw => {
+                        ui.horizontal(|ui| {
+                            ui.label("AGC");
+                            egui::ComboBox::from_id_salt("cw_agc_combo")
+                                .selected_text(demod_cfg.agc_mode.label())
+                                .show_ui(ui, |ui| {
+                                    for m in AgcMode::ALL {
+                                        ui.selectable_value(&mut demod_cfg.agc_mode, m, m.label());
+                                    }
+                                });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("CW Tone");
+                            ui.add(
+                                egui::Slider::new(&mut demod_cfg.cw_tone_hz, 300.0..=1200.0)
+                                    .suffix(" Hz"),
+                            );
+                        });
+                    }
+                    DemodMode::Raw => {
+                        ui.label(
+                            RichText::new("Direct I -> Left, Q -> Right stereo baseband passthrough")
+                                .small()
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
+                }
+            });
+
+            // ================================================================
+            // 3. AUDIO (Fixed slot #3)
+            // ================================================================
+            sdrpp_module_section(ui, "mod_audio", "Audio", &mut collapse.audio_open, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Sink:");
+                    ui.label(
+                        RichText::new(format!(
+                            "WebAudio {:.1} kHz - {}",
+                            audio.sample_rate() / 1000.0,
+                            audio.backend_status()
+                        ))
+                        .small()
+                        .color(theme::ACCENT_CYAN),
+                    );
+                });
+
+                ui.horizontal(|ui| {
+                    let mute_lbl = if audio.settings.muted { "🔇" } else { "🔊" };
+                    if ui.button(mute_lbl).on_hover_text("Toggle Mute").clicked() {
+                        audio.settings.muted = !audio.settings.muted;
+                    }
+                    ui.add(
+                        egui::Slider::new(&mut audio.settings.volume, 0.0..=1.0)
+                            .text("Vol")
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                    );
+                });
+
+                draw_stereo_vu_bar(ui, "L", audio.rms_left);
+                draw_stereo_vu_bar(ui, "R", audio.rms_right);
+            });
+
+            // ================================================================
+            // 4. DISPLAY (Fixed slot #4)
+            // ================================================================
+            sdrpp_module_section(ui, "mod_display", "Display", &mut collapse.display_open, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut display.show_waterfall, "Show Waterfall");
+                    ui.checkbox(&mut display.lock_center_tuning, "Center Tune");
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Zoom");
+                    if ui
+                        .add(egui::Slider::new(&mut display.zoom, 1.0..=32.0).logarithmic(true))
+                        .changed()
+                    {
+                        let half = 0.5 / display.zoom;
+                        display.zoom_center_norm = display.zoom_center_norm.clamp(half, 1.0 - half);
+                    }
+                    if display.zoom > 1.01 && ui.small_button("1x").clicked() {
+                        display.zoom = 1.0;
+                        display.zoom_center_norm = 0.5;
+                    }
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("FFT Rate");
+                    ui.add(egui::Slider::new(&mut display.fft_rate_fps, 10..=120).suffix(" fps"));
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("FFT Size");
+                    egui::ComboBox::from_id_salt("fft_size_combo")
+                        .selected_text(format!("{}", display.fft_size))
+                        .show_ui(ui, |ui| {
+                            for &sz in &SpectrumEngine::SIZES {
+                                ui.selectable_value(&mut display.fft_size, sz, format!("{sz}"));
+                            }
+                        });
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Window");
+                    egui::ComboBox::from_id_salt("fft_win_combo")
+                        .selected_text(display.fft_window.label())
+                        .show_ui(ui, |ui| {
+                            for w in FftWindow::ALL {
+                                ui.selectable_value(&mut display.fft_window, w, w.label());
+                            }
+                        });
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("FFT Max");
+                    ui.add(egui::Slider::new(&mut display.fft_max_db, -70.0..=20.0).suffix(" dB"));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("FFT Min");
+                    ui.add(
+                        egui::Slider::new(&mut display.fft_min_db, -145.0..=-25.0).suffix(" dB"),
+                    );
+                });
+                if display.fft_min_db >= display.fft_max_db - 5.0 {
+                    display.fft_min_db = display.fft_max_db - 5.0;
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label("Smoothing");
+                    ui.add(egui::Slider::new(&mut display.fft_smoothing, 0.0..=0.92));
+                });
+
+                ui.horizontal(|ui| {
+                    if ui.button("Auto Range").clicked() {
+                        actions.auto_range_fft = true;
+                    }
+                    ui.checkbox(&mut display.dc_spike_removal, "DC Removal");
+                });
+
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut display.peak_hold, "Peak Hold");
+                    if display.peak_hold && ui.small_button("Reset").clicked() {
+                        actions.clear_fft_peaks = true;
+                    }
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Color Map");
+                    egui::ComboBox::from_id_salt("wf_colormap_combo")
+                        .selected_text(display.colormap.label())
+                        .show_ui(ui, |ui| {
+                            for cm in ColorMap::ALL {
+                                ui.selectable_value(&mut display.colormap, cm, cm.label());
+                            }
+                        });
+                });
+            });
+
+            // ================================================================
+            // 5. FREQUENCY MANAGER (Fixed slot #5)
+            // ================================================================
+            sdrpp_module_section(
+                ui,
+                "mod_freq_mgr",
+                "Frequency Manager",
+                &mut collapse.freq_mgr_open,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Area:").small().color(theme::TEXT_MUTED));
+                        let loc_text = if freq_mgr.locating_in_progress {
+                            "Detecting location..."
+                        } else if freq_mgr.detected_location.is_empty() {
+                            "Default"
+                        } else {
+                            freq_mgr.detected_location.as_str()
+                        };
+                        ui.label(
+                            RichText::new(loc_text)
+                                .small()
+                                .strong()
+                                .color(theme::ACCENT_CYAN),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !freq_mgr.locating_in_progress,
+                                    egui::Button::new("↻").small(),
+                                )
+                                .on_hover_text(
+                                    "Detect approximate location and populate local frequencies",
+                                )
+                                .clicked()
+                            {
+                                actions.refresh_geo_frequencies = true;
+                            }
+                        });
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("List");
+                        egui::ComboBox::from_id_salt("fm_list_combo")
+                            .width(ui.available_width() - 8.0)
+                            .selected_text(&freq_mgr.selected_list)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut freq_mgr.selected_list,
+                                    "All".to_string(),
+                                    "All Lists",
+                                );
+                                for l in &freq_mgr.lists {
+                                    ui.selectable_value(&mut freq_mgr.selected_list, l.clone(), l);
+                                }
+                            });
+                    });
+
+                    ui.horizontal(|ui| {
+                        if ui.button("Add").on_hover_text("Bookmark current VFO").clicked() {
+                            freq_mgr.editor_open = true;
+                            freq_mgr.editing_index = None;
+                            freq_mgr.draft_name =
+                                format!("{:.3} MHz", vfo_freq_hz as f64 / 1_000_000.0);
+                            freq_mgr.draft_freq_hz = vfo_freq_hz;
+                            freq_mgr.draft_bw_hz = demod_cfg.bandwidth_hz;
+                            freq_mgr.draft_mode = demod_cfg.mode;
+                        }
+                        let has_sel = freq_mgr
+                            .selected_index
+                            .map(|i| i < freq_mgr.bookmarks.len())
+                            .unwrap_or(false);
+                        if ui.add_enabled(has_sel, egui::Button::new("Edit")).clicked() {
+                            if let Some(idx) = freq_mgr.selected_index {
+                                let bm = &freq_mgr.bookmarks[idx];
+                                freq_mgr.editor_open = true;
+                                freq_mgr.editing_index = Some(idx);
+                                freq_mgr.draft_name = bm.name.clone();
+                                freq_mgr.draft_freq_hz = bm.frequency_hz;
+                                freq_mgr.draft_bw_hz = bm.bandwidth_hz;
+                                freq_mgr.draft_mode = bm.mode;
+                            }
+                        }
+                        if ui.add_enabled(has_sel, egui::Button::new("Delete")).clicked() {
+                            if let Some(idx) = freq_mgr.selected_index {
+                                if idx < freq_mgr.bookmarks.len() {
+                                    freq_mgr.bookmarks.remove(idx);
+                                    freq_mgr.selected_index = None;
+                                }
+                            }
+                        }
+                        if ui.add_enabled(has_sel, egui::Button::new("Apply")).clicked() {
+                            if let Some(idx) = freq_mgr.selected_index {
+                                if let Some(bm) = freq_mgr.bookmarks.get(idx) {
+                                    actions.apply_bookmark = Some(bm.clone());
+                                }
+                            }
+                        }
+                    });
+
+                    if freq_mgr.editor_open {
+                        egui::Frame::new()
+                            .fill(theme::BG_PANEL)
+                            .stroke(Stroke::new(1.0, theme::ACCENT_BLUE))
+                            .inner_margin(6.0)
+                            .corner_radius(CornerRadius::same(2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Name");
+                                    ui.text_edit_singleline(&mut freq_mgr.draft_name);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Freq (Hz)");
+                                    ui.add(
+                                        egui::DragValue::new(&mut freq_mgr.draft_freq_hz)
+                                            .speed(1000.0)
+                                            .range(10_000..=6_000_000_000u64),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Mode");
+                                    egui::ComboBox::from_id_salt("bm_edit_mode")
+                                        .selected_text(freq_mgr.draft_mode.label())
+                                        .show_ui(ui, |ui| {
+                                            for m in DemodMode::ALL {
+                                                ui.selectable_value(
+                                                    &mut freq_mgr.draft_mode,
+                                                    m,
+                                                    m.label(),
+                                                );
+                                            }
+                                        });
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() {
+                                        let list = if freq_mgr.selected_list == "All" {
+                                            "General".to_string()
+                                        } else {
+                                            freq_mgr.selected_list.clone()
+                                        };
+                                        let entry = FrequencyBookmark {
+                                            name: if freq_mgr.draft_name.trim().is_empty() {
+                                                "Station".into()
+                                            } else {
+                                                freq_mgr.draft_name.trim().to_string()
+                                            },
+                                            list_name: list,
+                                            frequency_hz: freq_mgr.draft_freq_hz,
+                                            bandwidth_hz: freq_mgr.draft_bw_hz,
+                                            mode: freq_mgr.draft_mode,
+                                            user_custom: true,
+                                        };
+                                        if let Some(idx) = freq_mgr.editing_index {
+                                            if idx < freq_mgr.bookmarks.len() {
+                                                freq_mgr.bookmarks[idx] = entry;
+                                            }
+                                        } else {
+                                            freq_mgr.bookmarks.push(entry);
+                                        }
+                                        freq_mgr.editor_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        freq_mgr.editor_open = false;
+                                    }
+                                });
+                            });
+                    }
+
+                    let visible_count = freq_mgr
+                        .bookmarks
+                        .iter()
+                        .filter(|bm| {
+                            freq_mgr.selected_list == "All"
+                                || bm.list_name == freq_mgr.selected_list
+                        })
+                        .count();
+
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut freq_mgr.show_bookmarks_in_spectrum, "Bookmarks");
+                        ui.checkbox(&mut freq_mgr.show_band_plan, "Band Plan");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{visible_count} ch"))
+                                    .small()
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+                    });
+
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(13, 15, 18))
+                        .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(2))
+                        .inner_margin(egui::Margin::symmetric(3, 3))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::ScrollArea::vertical()
+                                .id_salt("fm_bookmarks_scroll")
+                                .auto_shrink([false, true])
+                                .max_height(188.0)
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.5;
+                                    let font =
+                                        egui::FontId::new(11.0, egui::FontFamily::Monospace);
+                                    let char_w = ui
+                                        .painter()
+                                        .layout_no_wrap("M".to_string(), font.clone(), Color32::WHITE)
+                                        .size()
+                                        .x
+                                        .max(5.5);
+
+                                    for (idx, bm) in freq_mgr.bookmarks.iter().enumerate() {
+                                        if freq_mgr.selected_list != "All"
+                                            && bm.list_name != freq_mgr.selected_list
+                                        {
+                                            continue;
+                                        }
+                                        let is_sel = freq_mgr.selected_index == Some(idx);
+                                        let row_w = ui.available_width();
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            egui::vec2(row_w, 19.0),
+                                            egui::Sense::click(),
+                                        );
+
+                                        if is_sel {
+                                            ui.painter().rect(
+                                                rect,
+                                                CornerRadius::same(2),
+                                                theme::ACCENT_BLUE,
+                                                Stroke::new(1.0, Color32::WHITE),
+                                                StrokeKind::Inside,
+                                            );
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                CornerRadius::same(2),
+                                                theme::BG_WIDGET_HOVER,
+                                            );
+                                        }
+
+                                        let name_col = if is_sel || resp.hovered() {
+                                            Color32::WHITE
+                                        } else {
+                                            theme::TEXT_PRIMARY
+                                        };
+                                        let meta_col = if is_sel {
+                                            Color32::WHITE
+                                        } else if resp.hovered() {
+                                            theme::ACCENT_CYAN
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        };
+
+                                        let right_txt = format!(
+                                            "{:>8.3}M {:<3}",
+                                            bm.frequency_hz as f64 / 1_000_000.0,
+                                            bm.mode.label()
+                                        );
+                                        let right_galley = ui.painter().layout_no_wrap(
+                                            right_txt,
+                                            font.clone(),
+                                            meta_col,
+                                        );
+                                        let right_x =
+                                            rect.right() - 5.0 - right_galley.size().x;
+                                        let left_x = rect.left() + 5.0;
+                                        let avail_name_w =
+                                            (right_x - left_x - 8.0).max(char_w * 5.0);
+                                        let max_chars =
+                                            ((avail_name_w / char_w).floor() as usize).max(5);
+                                        let left_txt = truncate_str(&bm.name, max_chars);
+
+                                        ui.painter().text(
+                                            egui::pos2(left_x, rect.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            left_txt,
+                                            font.clone(),
+                                            name_col,
+                                        );
+                                        ui.painter().galley(
+                                            egui::pos2(
+                                                right_x,
+                                                rect.center().y - right_galley.size().y * 0.5,
+                                            ),
+                                            right_galley,
+                                            meta_col,
+                                        );
+
+                                        let resp = resp.on_hover_text(format!(
+                                            "{} ({:.6} MHz, {})",
+                                            bm.name,
+                                            bm.frequency_hz as f64 / 1_000_000.0,
+                                            bm.mode.label()
+                                        ));
+                                        if resp.clicked() {
+                                            freq_mgr.selected_index = Some(idx);
+                                        }
+                                        if resp.double_clicked() {
+                                            actions.apply_bookmark = Some(bm.clone());
+                                        }
+                                    }
+                                });
+                        });
+                },
+            );
+
+            // ================================================================
+            // 6. RECORDER (Fixed slot #6)
+            // ================================================================
+            sdrpp_module_section(
+                ui,
+                "mod_recorder",
+                "Recorder",
+                &mut collapse.recorder_open,
+                |ui| {
+                    ui.add_enabled_ui(!recorder.is_recording, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Mode");
+                            egui::ComboBox::from_id_salt("rec_mode_combo")
+                                .selected_text(recorder.mode.label())
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut recorder.mode,
+                                        RecordMode::Audio,
+                                        RecordMode::Audio.label(),
+                                    );
+                                    ui.selectable_value(
+                                        &mut recorder.mode,
+                                        RecordMode::Baseband,
+                                        RecordMode::Baseband.label(),
+                                    );
+                                });
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label("Format");
+                            egui::ComboBox::from_id_salt("rec_fmt_combo")
+                                .selected_text(recorder.sample_format.label())
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut recorder.sample_format,
+                                        WavSampleFormat::Int16,
+                                        WavSampleFormat::Int16.label(),
+                                    );
+                                    ui.selectable_value(
+                                        &mut recorder.sample_format,
+                                        WavSampleFormat::Float32,
+                                        WavSampleFormat::Float32.label(),
+                                    );
+                                });
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label("Prefix");
+                            ui.text_edit_singleline(&mut recorder.name_prefix);
+                        });
+                    });
+
+                    if recorder.mode == RecordMode::Audio {
+                        ui.checkbox(&mut recorder.ignore_silence, "Ignore Silence (Squelch)");
+                    }
+
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        if !recorder.is_recording {
+                            let btn = egui::Button::new(
+                                RichText::new("● Record").strong().color(theme::STOP_RED),
+                            );
+                            if ui.add(btn).clicked() {
+                                actions.start_recording = true;
+                            }
+                        } else {
+                            let btn = egui::Button::new(
+                                RichText::new("⏹ Stop & Download WAV")
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::STOP_RED);
+                            if ui.add(btn).clicked() {
+                                actions.stop_recording = true;
+                            }
+                        }
+
+                        let secs = recorder.duration_secs();
+                        let hh = (secs as u64) / 3600;
+                        let mm = ((secs as u64) % 3600) / 60;
+                        let ss = secs % 60.0;
+                        let mb = recorder.recorded_bytes() as f64 / (1024.0 * 1024.0);
+                        ui.label(
+                            RichText::new(format!("{hh:02}:{mm:02}:{ss:04.1}  ({mb:.1} MB)"))
+                                .monospace()
+                                .size(11.5),
+                        );
+                    });
+
+                    draw_stereo_vu_bar(ui, "I/L", recorder.peak_left);
+                    draw_stereo_vu_bar(ui, "Q/R", recorder.peak_right);
+
+                    if let Some((ref fname, bytes)) = recorder.last_saved_file {
+                        ui.label(
+                            RichText::new(format!(
+                                "Saved: {} ({:.2} MB)",
+                                fname,
+                                bytes as f64 / (1024.0 * 1024.0)
+                            ))
+                            .small()
+                            .color(theme::PLAY_GREEN),
+                        );
+                    }
+                },
+            );
+        });
+
+    actions
+}
+
+fn show_webusb_controls(
+    ui: &mut Ui,
+    cfg: &mut SourceSettings,
+    hardware: &HardwareController,
+    is_running: bool,
+    actions: &mut SidebarActions,
+) {
+    let supported = js_bridge::js_webusb_supported();
+    if !supported {
+        ui.label(
+            RichText::new("WebUSB not available (requires Chromium/Chrome/Edge over HTTPS or localhost)")
+                .small()
+                .color(theme::WARN_AMBER),
+        );
+    }
+
+    let has_paired_for_kind = {
+        let st = hardware.shared.borrow();
+        st.paired_usb_devices
+            .iter()
+            .any(|d| cfg.kind.matches_usb_device(d))
+    };
+    let can_disconnect = (supported && has_paired_for_kind) || is_running;
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!is_running && supported, egui::Button::new("Pair USB SDR"))
+            .clicked()
+        {
+            hardware.pair_usb_device(cfg.kind);
+        }
+        let refresh_resp = ui
+            .add_enabled(
+                !is_running && supported,
+                egui::Button::new("↻").min_size(egui::vec2(24.0, 0.0)),
+            )
+            .on_hover_text("Refresh paired WebUSB devices");
+        if refresh_resp.clicked() {
+            hardware.refresh_paired_usb();
+        }
+
+        let btn_size = egui::vec2(
+            refresh_resp.rect.width().max(24.0),
+            refresh_resp.rect.height().max(20.0),
+        );
+        if draw_disconnect_usb_button(ui, btn_size, can_disconnect)
+            .on_hover_text("Disconnect WebUSB device")
+            .clicked()
+        {
+            hardware.disconnect_usb_device(cfg.kind);
+        }
+    });
+
+    {
+        let mut st = hardware.shared.borrow_mut();
+        let matching: Vec<_> = st
+            .paired_usb_devices
+            .iter()
+            .filter(|d| cfg.kind.matches_usb_device(d))
+            .cloned()
+            .collect();
+        if !matching.is_empty() {
+            let current_label = st
+                .selected_usb_id
+                .and_then(|id| matching.iter().find(|d| d.id == id))
+                .map(|d| d.display_label())
+                .unwrap_or_else(|| matching[0].display_label());
+            ui.add_enabled_ui(!is_running, |ui| {
+                egui::ComboBox::from_id_salt("paired_usb_select")
+                    .width(ui.available_width())
+                    .selected_text(current_label)
+                    .show_ui(ui, |ui| {
+                        for d in &matching {
+                            ui.selectable_value(
+                                &mut st.selected_usb_id,
+                                Some(d.id),
+                                d.display_label(),
+                            );
+                        }
+                    });
+            });
+        }
+    }
+
+    // Sample Rate Dropdown
+    let rates: &[(u32, &str)] = match cfg.kind {
+        SourceKind::RtlSdrUsb => rtlsdr::SAMPLE_RATES,
+        SourceKind::HackRfUsb => hackrf::SAMPLE_RATES,
+        SourceKind::AirspyUsb => airspy::SAMPLE_RATES,
+        SourceKind::PlutoSdrUsb => plutosdr::SAMPLE_RATES,
+        _ => rtlsdr::SAMPLE_RATES,
+    };
+    ui.add_enabled_ui(!is_running, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Sample Rate");
+            let cur_lbl = rates
+                .iter()
+                .find(|(sr, _)| *sr == cfg.sample_rate_hz)
+                .map(|(_, l)| *l)
+                .unwrap_or("Custom");
+            egui::ComboBox::from_id_salt("usb_sr_combo")
+                .selected_text(cur_lbl)
+                .show_ui(ui, |ui| {
+                    for &(sr, lbl) in rates {
+                        ui.selectable_value(&mut cfg.sample_rate_hz, sr, lbl);
+                    }
+                });
+        });
+    });
+
+    match cfg.kind {
+        SourceKind::RtlSdrUsb => {
+            show_rtl_gain_controls(ui, cfg, actions);
+        }
+        SourceKind::HackRfUsb => {
+            ui.horizontal(|ui| {
+                ui.label("LNA (IF)");
+                let mut lna = cfg.hackrf_lna_db as u32;
+                if ui
+                    .add(egui::Slider::new(&mut lna, 0..=40).step_by(8.0).suffix(" dB"))
+                    .changed()
+                {
+                    cfg.hackrf_lna_db = lna as u8;
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("VGA (BB)");
+                let mut vga = cfg.hackrf_vga_db as u32;
+                if ui
+                    .add(egui::Slider::new(&mut vga, 0..=62).step_by(2.0).suffix(" dB"))
+                    .changed()
+                {
+                    cfg.hackrf_vga_db = vga as u8;
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut cfg.hackrf_amp_enable, "RF Amp (+14 dB)")
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+                if ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
+                    actions.source_gain_changed = true;
+                }
+            });
+        }
+        SourceKind::AirspyUsb => {
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut cfg.airspy_lna_agc, "LNA AGC").changed() {
+                    actions.source_gain_changed = true;
+                }
+                if ui.checkbox(&mut cfg.airspy_mixer_agc, "Mixer AGC").changed() {
+                    actions.source_gain_changed = true;
+                }
+                if ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.add_enabled_ui(!cfg.airspy_lna_agc, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("LNA Gain");
+                    if ui
+                        .add(egui::Slider::new(&mut cfg.airspy_lna_gain, 0..=14))
+                        .changed()
+                    {
+                        actions.source_gain_changed = true;
+                    }
+                });
+            });
+            ui.add_enabled_ui(!cfg.airspy_mixer_agc, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Mixer Gain");
+                    if ui
+                        .add(egui::Slider::new(&mut cfg.airspy_mixer_gain, 0..=15))
+                        .changed()
+                    {
+                        actions.source_gain_changed = true;
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("IF / VGA");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.airspy_vga_gain, 0..=15))
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+            });
+        }
+        SourceKind::PlutoSdrUsb => {
+            show_pluto_gain_controls(ui, cfg, actions);
+        }
+        _ => {}
+    }
+}
+
+fn show_network_controls(
+    ui: &mut Ui,
+    cfg: &mut SourceSettings,
+    _hardware: &HardwareController,
+    is_running: bool,
+    actions: &mut SidebarActions,
+) {
+    if cfg.kind == SourceKind::UsrpUhdNet {
+        ui.add_enabled_ui(!is_running, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("USRP IP");
+                ui.add(
+                    egui::TextEdit::singleline(&mut cfg.usrp_host)
+                        .hint_text("192.168.5.10")
+                        .desired_width(140.0),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("UHD Args");
+                ui.add(
+                    egui::TextEdit::singleline(&mut cfg.usrp_args)
+                        .hint_text("auto (e.g. product=E200)")
+                        .desired_width(140.0),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Sample Rate");
+                egui::ComboBox::from_id_salt("usrp_sr_combo")
+                    .selected_text(format!("{:.2} MS/s", cfg.sample_rate_hz as f64 / 1e6))
+                    .show_ui(ui, |ui| {
+                        for &(sr, lbl) in usrp_uhd::SAMPLE_RATES {
+                            ui.selectable_value(&mut cfg.sample_rate_hz, sr, lbl);
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("RX Channel");
+                egui::ComboBox::from_id_salt("usrp_ch_combo")
+                    .selected_text(format!("CH {}", cfg.usrp_channel))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut cfg.usrp_channel, 0, "CH 0 (RF A)");
+                        ui.selectable_value(&mut cfg.usrp_channel, 1, "CH 1 (RF B)");
+                    });
+            });
+        });
+
+        ui.horizontal(|ui| {
+            ui.label("Antenna");
+            egui::ComboBox::from_id_salt("usrp_ant_combo")
+                .selected_text(&cfg.usrp_antenna)
+                .show_ui(ui, |ui| {
+                    for &ant in usrp_uhd::ANTENNAS {
+                        if ui
+                            .selectable_value(&mut cfg.usrp_antenna, ant.to_string(), ant)
+                            .changed()
+                        {
+                            actions.source_gain_changed = true;
+                        }
+                    }
+                });
+        });
+
+        if ui.checkbox(&mut cfg.usrp_agc, "Hardware AGC").changed() {
+            actions.source_gain_changed = true;
+        }
+        ui.add_enabled_ui(!cfg.usrp_agc, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("RX Gain");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.usrp_gain_db, 0.0..=73.0).suffix(" dB"))
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+            });
+        });
+        return;
+    }
+
+    let has_direct_tcp = js_bridge::js_direct_sockets_supported();
+
+    ui.add_enabled_ui(!is_running, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Transport");
+            egui::ComboBox::from_id_salt("net_transport_combo")
+                .width(ui.available_width() - 4.0)
+                .selected_text(cfg.transport.label())
+                .show_ui(ui, |ui| {
+                    for t in TransportPreference::ALL {
+                        ui.selectable_value(&mut cfg.transport, t, t.label());
+                    }
+                });
+        });
+
+        let tcp_badge = if has_direct_tcp {
+            ("Direct Sockets TCPSocket: Available (IWA)", theme::PLAY_GREEN)
+        } else {
+            ("Direct TCP: Inactive (using WebSocket ws://)", theme::TEXT_MUTED)
+        };
+        ui.label(RichText::new(tcp_badge.0).small().color(tcp_badge.1));
+
+        let (host_ref, port_ref) = match cfg.kind {
+            SourceKind::RtlTcpNet => (&mut cfg.rtl_tcp_host, &mut cfg.rtl_tcp_port),
+            SourceKind::SpyServerNet => (&mut cfg.spyserver_host, &mut cfg.spyserver_port),
+            SourceKind::PlutoIiodNet => (&mut cfg.pluto_net_host, &mut cfg.pluto_net_port),
+            SourceKind::SoapyRemoteNet => (&mut cfg.soapy_host, &mut cfg.soapy_port),
+            _ => (&mut cfg.rtl_tcp_host, &mut cfg.rtl_tcp_port),
+        };
+
+        ui.horizontal(|ui| {
+            ui.label("Host");
+            ui.add(egui::TextEdit::singleline(host_ref).desired_width(120.0));
+            ui.label("Port");
+            ui.add(egui::DragValue::new(port_ref).range(1..=65535));
+        });
+
+        if cfg.transport != TransportPreference::DirectTcp {
+            ui.horizontal(|ui| {
+                ui.label("WS Path");
+                ui.add(
+                    egui::TextEdit::singleline(&mut cfg.ws_path)
+                        .hint_text("/ (optional)")
+                        .desired_width(130.0),
+                );
+            });
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Sample Rate");
+            egui::ComboBox::from_id_salt("net_sr_combo")
+                .selected_text(format!("{:.3} MS/s", cfg.sample_rate_hz as f64 / 1e6))
+                .show_ui(ui, |ui| {
+                    for &(sr, lbl) in &[
+                        (250_000, "0.25 MS/s"),
+                        (500_000, "0.50 MS/s"),
+                        (1_000_000, "1.00 MS/s"),
+                        (1_536_000, "1.536 MS/s"),
+                        (2_000_000, "2.00 MS/s"),
+                        (2_400_000, "2.40 MS/s"),
+                        (3_000_000, "3.00 MS/s"),
+                        (6_000_000, "6.00 MS/s"),
+                        (10_000_000, "10.00 MS/s"),
+                    ] {
+                        ui.selectable_value(&mut cfg.sample_rate_hz, sr, lbl);
+                    }
+                });
+        });
+    });
+
+    match cfg.kind {
+        SourceKind::RtlTcpNet => {
+            show_rtl_gain_controls(ui, cfg, actions);
+        }
+        SourceKind::SpyServerNet => {
+            ui.horizontal(|ui| {
+                ui.label("Gain Stage");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.spyserver_gain, 0..=21))
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+            });
+        }
+        SourceKind::PlutoIiodNet => {
+            show_pluto_gain_controls(ui, cfg, actions);
+        }
+        SourceKind::SoapyRemoteNet => {
+            ui.add_enabled_ui(!is_running, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Driver Args");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut cfg.soapy_driver_args)
+                            .hint_text("driver=rtlsdr"),
+                    );
+                });
+            });
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut cfg.soapy_agc, "Hardware AGC").changed() {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.add_enabled_ui(!cfg.soapy_agc, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Gain");
+                    if ui
+                        .add(egui::Slider::new(&mut cfg.soapy_gain_db, 0.0..=70.0).suffix(" dB"))
+                        .changed()
+                    {
+                        actions.source_gain_changed = true;
+                    }
+                });
+            });
+        }
+        _ => {}
+    }
+}
+
+fn show_rtl_gain_controls(
+    ui: &mut Ui,
+    cfg: &mut SourceSettings,
+    actions: &mut SidebarActions,
+) {
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut cfg.rtl_tuner_agc, "Tuner AGC").changed() {
+            actions.source_gain_changed = true;
+        }
+        if ui.checkbox(&mut cfg.rtl_digital_agc, "RTL AGC").changed() {
+            actions.source_gain_changed = true;
+        }
+        if ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
+            actions.source_gain_changed = true;
+        }
+    });
+
+    ui.add_enabled_ui(!cfg.rtl_tuner_agc, |ui| {
+        let mut gain_db = cfg.rtl_gain_tenths_db as f32 * 0.1;
+        ui.horizontal(|ui| {
+            ui.label("Gain");
+            if ui
+                .add(egui::Slider::new(&mut gain_db, 0.0..=49.6).suffix(" dB"))
+                .changed()
+            {
+                let req_tenths = (gain_db * 10.0).round() as i32;
+                let snapped = rtlsdr::R82XX_GAINS_TENTHS_DB
+                    .iter()
+                    .copied()
+                    .min_by_key(|&g| (g - req_tenths).abs())
+                    .unwrap_or(280);
+                cfg.rtl_gain_tenths_db = snapped;
+                actions.source_gain_changed = true;
+            }
+        });
+    });
+
+    ui.horizontal(|ui| {
+        ui.label("Freq Corr");
+        if ui
+            .add(
+                egui::DragValue::new(&mut cfg.ppm_correction)
+                    .range(-200..=200)
+                    .suffix(" PPM"),
+            )
+            .changed()
+        {
+            actions.source_gain_changed = true;
+        }
+    });
+}
+
+fn show_pluto_gain_controls(
+    ui: &mut Ui,
+    cfg: &mut SourceSettings,
+    actions: &mut SidebarActions,
+) {
+    if ui
+        .checkbox(&mut cfg.pluto_agc, "AD9361 Slow-Attack AGC")
+        .changed()
+    {
+        actions.source_gain_changed = true;
+    }
+    ui.add_enabled_ui(!cfg.pluto_agc, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("HW Gain");
+            if ui
+                .add(egui::Slider::new(&mut cfg.pluto_gain_db, -3..=71).suffix(" dB"))
+                .changed()
+            {
+                actions.source_gain_changed = true;
+            }
+        });
+    });
+}
+
+fn draw_stereo_vu_bar(ui: &mut Ui, label: &str, level: f32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{label:>3}")).monospace().small().color(theme::TEXT_MUTED));
+        let avail = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(avail, 9.0), egui::Sense::hover());
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(1),
+            Color32::from_rgb(13, 15, 18),
+            Stroke::new(1.0, theme::BORDER_SUBTLE),
+            StrokeKind::Inside,
+        );
+
+        let db = 20.0 * level.max(1e-4).log10();
+        let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+        if frac > 0.01 {
+            let fill = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
+                egui::vec2((rect.width() - 2.0) * frac, rect.height() - 2.0),
+            );
+            let col = if frac > 0.90 {
+                theme::STOP_RED
+            } else if frac > 0.72 {
+                theme::WARN_AMBER
+            } else {
+                theme::PLAY_GREEN
+            };
+            ui.painter().rect_filled(fill, CornerRadius::ZERO, col);
+        }
+    });
+}
+
+fn draw_disconnect_usb_button(ui: &mut Ui, size: egui::Vec2, enabled: bool) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let resp = ui.add(egui::Button::new("").min_size(size));
+        let fg = if enabled && resp.hovered() && !resp.is_pointer_button_down_on() {
+            theme::STOP_RED
+        } else {
+            ui.style().interact(&resp).fg_stroke.color
+        };
+        let stroke = Stroke::new(1.65, fg);
+        let c = resp.rect.center();
+        let r = 4.0;
+        let p = ui.painter();
+
+        // Symmetrical abort cross (✕)
+        p.line_segment(
+            [egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)],
+            stroke,
+        );
+        p.line_segment(
+            [egui::pos2(c.x - r, c.y + r), egui::pos2(c.x + r, c.y - r)],
+            stroke,
+        );
+
+        resp
+    })
+    .inner
+}
+
+fn truncate_str(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else if max_chars <= 3 {
+        s.chars().take(max_chars).collect()
+    } else {
+        let mut out: String = s.chars().take(max_chars - 3).collect();
+        out.push_str("...");
+        out
+    }
+}
