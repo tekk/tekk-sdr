@@ -7,7 +7,7 @@ use super::agc::{AgcMode, AgcProcessor, SquelchProcessor};
 use super::filters::{
     BiquadLowPass, ComplexBandpassFir, DcBlocker, DeemphasisFilter, FractionalStereoResampler,
 };
-use super::rds::RdsDecoder;
+use super::rds::{RdsCharset, RdsDecoder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DemodMode {
@@ -131,6 +131,7 @@ impl DeemphasisMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DemodConfig {
     pub mode: DemodMode,
     pub bandwidth_hz: f32,
@@ -140,6 +141,7 @@ pub struct DemodConfig {
     pub agc_mode: AgcMode,
     pub wfm_stereo: bool,
     pub deemphasis: DeemphasisMode,
+    pub rds_charset: RdsCharset,
     pub nfm_deemphasis: bool,
     pub cw_tone_hz: f32,
 }
@@ -155,6 +157,7 @@ impl Default for DemodConfig {
             agc_mode: AgcMode::Medium,
             wfm_stereo: true,
             deemphasis: DeemphasisMode::Eu50us,
+            rds_charset: RdsCharset::Auto,
             nfm_deemphasis: true,
             cw_tone_hz: 700.0,
         }
@@ -316,6 +319,7 @@ impl Demodulator {
                 self.deemph_l.configure(if_sample_rate, tau);
                 self.deemph_r.configure(if_sample_rate, tau);
                 self.stereo_pll.configure(if_sample_rate);
+                self.rds.set_charset(cfg.rds_charset);
                 self.rds.configure(if_sample_rate);
 
                 let mut pilot_locked = false;

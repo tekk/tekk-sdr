@@ -401,6 +401,7 @@ impl TekkSdrApp {
         }
 
         self.dsp.iq_invert = self.source_cfg.iq_invert;
+        self.dsp.demod.rds.set_charset(self.demod_cfg.rds_charset);
 
         // Drain incoming IQ chunks from WebUSB / Network transport
         let (chunks, eff_sr, is_running) = {
@@ -503,7 +504,7 @@ impl TekkSdrApp {
                 snr_db: self.dsp.snr_db,
                 rds_synced: self.dsp.demod.rds.snapshot.synced,
                 rds_pi: self.dsp.demod.rds.snapshot.pi_hex(),
-                rds_ps: self.dsp.demod.rds.snapshot.ps.trim().to_string(),
+                rds_ps: self.dsp.demod.rds.snapshot.display_ps().trim().to_string(),
                 rds_rt: self.dsp.demod.rds.snapshot.radiotext.clone(),
                 fft_min_bin_db: fft_min_bin,
                 fft_max_bin_db: fft_max_bin,
@@ -577,7 +578,7 @@ impl TekkSdrApp {
         let live_rds_ps = if self.demod_cfg.mode == crate::dsp::demod::DemodMode::Wfm
             && self.dsp.demod.rds.snapshot.synced
         {
-            Some(self.dsp.demod.rds.snapshot.ps.as_str())
+            Some(self.dsp.demod.rds.snapshot.display_ps())
         } else {
             None
         };

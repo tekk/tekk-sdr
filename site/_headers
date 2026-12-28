@@ -5,7 +5,10 @@
 
 /demo/pkg/*.wasm
   Content-Type: application/wasm
-  Cache-Control: public, max-age=3600
+  Cache-Control: public, max-age=0, must-revalidate
+
+/demo/pkg/*.js
+  Cache-Control: public, max-age=0, must-revalidate
 
 /demo/fw/*.img
   Content-Type: application/octet-stream

@@ -451,34 +451,39 @@ pub fn show_spectrum(
     if demod_cfg.mode == DemodMode::Wfm {
         if let Some(rds_snap) = rds {
             if rds_snap.has_any_data() && plot_rect.width() >= 140.0 && plot_rect.height() >= 48.0 {
-                let ps_str = if rds_snap.ps.trim().is_empty() {
+                let active_ps = rds_snap.display_ps().trim();
+                let ps_str = if active_ps.is_empty() {
                     "RDS"
                 } else {
-                    rds_snap.ps.trim()
+                    active_ps
                 };
                 let mut hud_text = format!("● {ps_str}");
                 if let Some(pi_hex) = rds_snap.pi_hex() {
                     hud_text.push_str(&format!(" [{pi_hex}]"));
                 }
                 if !rds_snap.pty_label.is_empty() && plot_rect.width() > 340.0 {
-                    hud_text.push_str(&format!(" · {}", rds_snap.pty_label));
+                    hud_text.push_str(&format!(" | {}", rds_snap.pty_label));
                 }
                 if rds_snap.tp {
-                    hud_text.push_str(" · TP");
+                    hud_text.push_str(" | TP");
                 }
                 if rds_snap.ta {
-                    hud_text.push_str(" · TA");
+                    hud_text.push_str(" | TA");
                 }
                 if !rds_snap.radiotext.is_empty() && plot_rect.width() > 260.0 {
                     let max_rt_chars = (((plot_rect.width() * 0.55) / 6.5) as usize).clamp(12, 64);
                     let rt_clean: String = if rds_snap.radiotext.chars().count() > max_rt_chars {
-                        let mut s: String = rds_snap.radiotext.chars().take(max_rt_chars - 1).collect();
-                        s.push('…');
+                        let mut s: String = rds_snap
+                            .radiotext
+                            .chars()
+                            .take(max_rt_chars.saturating_sub(3))
+                            .collect();
+                        s.push_str("...");
                         s
                     } else {
                         rds_snap.radiotext.clone()
                     };
-                    hud_text.push_str(&format!("  —  {rt_clean}"));
+                    hud_text.push_str(&format!(" - {rt_clean}"));
                 }
 
                 let hud_font = FontId::new(if is_mobile { 10.5 } else { 11.0 }, FontFamily::Monospace);

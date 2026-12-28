@@ -6,7 +6,7 @@ use crate::colormaps::ColorMap;
 use crate::dsp::agc::AgcMode;
 use crate::dsp::demod::{DeemphasisMode, DemodConfig, DemodMode};
 use crate::dsp::fft::{FftWindow, SpectrumEngine};
-use crate::dsp::rds::RdsSnapshot;
+use crate::dsp::rds::{RdsCharset, RdsSnapshot};
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
 use crate::hardware::js_bridge;
 use crate::hardware::network::{
@@ -286,6 +286,16 @@ pub fn show_sidebar(
                                     }
                                 });
                         });
+                        ui.horizontal(|ui| {
+                            ui.label("RDS Charset");
+                            egui::ComboBox::from_id_salt("wfm_rds_charset")
+                                .selected_text(demod_cfg.rds_charset.label())
+                                .show_ui(ui, |ui| {
+                                    for cs in RdsCharset::ALL {
+                                        ui.selectable_value(&mut demod_cfg.rds_charset, cs, cs.label());
+                                    }
+                                });
+                        });
 
                         ui.add_space(4.0);
                         // Live IEC 62106 57 kHz RDS Decoder Panel
@@ -318,6 +328,14 @@ pub fn show_sidebar(
                                                 .color(theme::ACCENT_CYAN),
                                         );
                                     }
+                                    if !rds.detected_encoding.is_empty() {
+                                        ui.label(
+                                            RichText::new(rds.detected_encoding)
+                                                .small()
+                                                .monospace()
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                    }
                                     if rds.tp {
                                         ui.label(RichText::new("TP").small().strong().color(theme::WARN_AMBER));
                                     }
@@ -334,17 +352,18 @@ pub fn show_sidebar(
                                     );
                                 });
 
-                                let ps_display = if rds.ps.trim().is_empty() {
+                                let active_ps = rds.display_ps();
+                                let ps_display = if active_ps.trim().is_empty() {
                                     "--------"
                                 } else {
-                                    rds.ps.as_str()
+                                    active_ps
                                 };
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(ps_display)
                                             .font(egui::FontId::new(15.0, egui::FontFamily::Monospace))
                                             .strong()
-                                            .color(if rds.ps.trim().is_empty() {
+                                            .color(if active_ps.trim().is_empty() {
                                                 theme::TEXT_DIM_DIGIT
                                             } else {
                                                 Color32::WHITE
