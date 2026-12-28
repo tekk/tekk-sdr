@@ -9,7 +9,7 @@ use std::rc::Rc;
 use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 
-use network::TransportPreference;
+use network::{AddressSpaceKind, LocalNetworkPermState, WsIqFormat};
 use webusb::UsbDeviceInfo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -19,57 +19,52 @@ pub enum SourceKind {
     HackRfUsb,
     AirspyUsb,
     PlutoSdrUsb,
-    UsrpUhdNet,
-    RtlTcpNet,
-    SpyServerNet,
-    PlutoIiodNet,
-    SoapyRemoteNet,
+    WebSocketIq,
+    #[serde(other)]
+    LegacyRemoved,
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 9] = [
+    pub const ALL: [SourceKind; 5] = [
         SourceKind::RtlSdrUsb,
         SourceKind::HackRfUsb,
         SourceKind::AirspyUsb,
         SourceKind::PlutoSdrUsb,
-        SourceKind::UsrpUhdNet,
-        SourceKind::RtlTcpNet,
-        SourceKind::SpyServerNet,
-        SourceKind::PlutoIiodNet,
-        SourceKind::SoapyRemoteNet,
+        SourceKind::WebSocketIq,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn sanitize(self) -> Self {
         match self {
+            SourceKind::LegacyRemoved => SourceKind::RtlSdrUsb,
+            other => other,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.sanitize() {
             SourceKind::RtlSdrUsb => "RTL-SDR (WebUSB)",
             SourceKind::HackRfUsb => "HackRF One (WebUSB)",
             SourceKind::AirspyUsb => "Airspy R2 / Mini (WebUSB)",
             SourceKind::PlutoSdrUsb => "ADALM-Pluto (WebUSB)",
-            SourceKind::UsrpUhdNet => "USRP / UHD (Network)",
-            SourceKind::RtlTcpNet => "RTL-TCP (Network)",
-            SourceKind::SpyServerNet => "SpyServer (Network)",
-            SourceKind::PlutoIiodNet => "ADALM-Pluto / libiio (Network)",
-            SourceKind::SoapyRemoteNet => "SoapySDR Server (Network)",
+            SourceKind::WebSocketIq => "WebSocket IQ (ws:// / wss://)",
+            SourceKind::LegacyRemoved => "RTL-SDR (WebUSB)",
         }
     }
 
     pub fn short_badge(self) -> &'static str {
-        match self {
+        match self.sanitize() {
             SourceKind::RtlSdrUsb => "USB: RTL-SDR",
             SourceKind::HackRfUsb => "USB: HackRF",
             SourceKind::AirspyUsb => "USB: Airspy",
             SourceKind::PlutoSdrUsb => "USB: PlutoSDR",
-            SourceKind::UsrpUhdNet => "NET: USRP",
-            SourceKind::RtlTcpNet => "NET: rtl_tcp",
-            SourceKind::SpyServerNet => "NET: SpyServer",
-            SourceKind::PlutoIiodNet => "NET: Pluto IIO",
-            SourceKind::SoapyRemoteNet => "NET: SoapySDR",
+            SourceKind::WebSocketIq => "NET: WebSocket",
+            SourceKind::LegacyRemoved => "USB: RTL-SDR",
         }
     }
 
     pub fn is_webusb(self) -> bool {
         matches!(
-            self,
+            self.sanitize(),
             SourceKind::RtlSdrUsb
                 | SourceKind::HackRfUsb
                 | SourceKind::AirspyUsb
@@ -78,7 +73,7 @@ impl SourceKind {
     }
 
     pub fn usb_filters_json(self) -> &'static str {
-        match self {
+        match self.sanitize() {
             SourceKind::RtlSdrUsb => webusb::rtlsdr::FILTERS_JSON,
             SourceKind::HackRfUsb => webusb::hackrf::FILTERS_JSON,
             SourceKind::AirspyUsb => webusb::airspy::FILTERS_JSON,
@@ -88,7 +83,7 @@ impl SourceKind {
     }
 
     pub fn matches_usb_device(self, dev: &UsbDeviceInfo) -> bool {
-        match self {
+        match self.sanitize() {
             SourceKind::RtlSdrUsb => webusb::rtlsdr::matches_vid_pid(dev.vendor_id, dev.product_id),
             SourceKind::HackRfUsb => webusb::hackrf::matches_vid_pid(dev.vendor_id, dev.product_id),
             SourceKind::AirspyUsb => webusb::airspy::matches_vid_pid(dev.vendor_id, dev.product_id),
@@ -100,19 +95,16 @@ impl SourceKind {
     }
 }
 
-fn default_usrp_host() -> String {
-    network::usrp_uhd::DEFAULT_USRP_IP.to_string()
+fn default_ws_url() -> String {
+    network::DEFAULT_WS_IQ_URL.to_string()
 }
 
-fn default_usrp_antenna() -> String {
-    "RX2".to_string()
-}
-
-fn default_usrp_gain() -> f32 {
-    45.0
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SourceSettings {
     pub kind: SourceKind,
     pub sample_rate_hz: u32,
@@ -120,58 +112,54 @@ pub struct SourceSettings {
     pub iq_invert: bool,
     pub bias_tee: bool,
 
-    // RTL-SDR / rtl_tcp
+    // RTL-SDR (WebUSB)
     pub rtl_tuner_agc: bool,
     pub rtl_digital_agc: bool,
     pub rtl_gain_tenths_db: i32,
     pub rtl_direct_sampling: u8,
     pub rtl_offset_tuning: bool,
 
-    // HackRF
+    // HackRF One (WebUSB)
     pub hackrf_lna_db: u8,
     pub hackrf_vga_db: u8,
     pub hackrf_amp_enable: bool,
 
-    // Airspy
+    // Airspy R2 / Mini (WebUSB)
     pub airspy_lna_agc: bool,
     pub airspy_mixer_agc: bool,
     pub airspy_lna_gain: u8,
     pub airspy_mixer_gain: u8,
     pub airspy_vga_gain: u8,
 
-    // PlutoSDR (WebUSB & iiod)
+    // ADALM-Pluto (WebUSB)
     pub pluto_agc: bool,
     pub pluto_gain_db: i32,
 
-    // USRP / UHD (Ettus & ANTSDR)
-    #[serde(default = "default_usrp_host")]
-    pub usrp_host: String,
-    #[serde(default)]
-    pub usrp_args: String,
-    #[serde(default = "default_usrp_antenna")]
-    pub usrp_antenna: String,
-    #[serde(default)]
-    pub usrp_channel: usize,
-    #[serde(default)]
-    pub usrp_agc: bool,
-    #[serde(default = "default_usrp_gain")]
-    pub usrp_gain_db: f32,
+    // Browser-native WebSocket IQ (ws:// via Local Network Access, or wss://)
+    #[serde(default = "default_ws_url")]
+    pub ws_url: String,
+    pub ws_format: WsIqFormat,
+    #[serde(default = "default_true")]
+    pub ws_json_control: bool,
+}
 
-    // Network endpoints
-    pub transport: TransportPreference,
-    pub rtl_tcp_host: String,
-    pub rtl_tcp_port: u16,
-    pub spyserver_host: String,
-    pub spyserver_port: u16,
-    pub spyserver_gain: u32,
-    pub pluto_net_host: String,
-    pub pluto_net_port: u16,
-    pub soapy_host: String,
-    pub soapy_port: u16,
-    pub soapy_driver_args: String,
-    pub soapy_agc: bool,
-    pub soapy_gain_db: f32,
-    pub ws_path: String,
+impl SourceSettings {
+    pub fn sanitize(&mut self) {
+        self.kind = self.kind.sanitize();
+        if self.ws_url.trim().is_empty() {
+            self.ws_url = default_ws_url();
+        }
+    }
+
+    pub fn active_network_target(&self) -> (&str, u16) {
+        let url = self.ws_url.trim();
+        let port = network::extract_port_or_default(url, 80);
+        (url, port)
+    }
+
+    pub fn target_address_space(&self) -> AddressSpaceKind {
+        network::classify_host_space(&self.ws_url)
+    }
 }
 
 impl Default for SourceSettings {
@@ -202,27 +190,9 @@ impl Default for SourceSettings {
             pluto_agc: true,
             pluto_gain_db: 40,
 
-            usrp_host: default_usrp_host(),
-            usrp_args: String::new(),
-            usrp_antenna: default_usrp_antenna(),
-            usrp_channel: 0,
-            usrp_agc: false,
-            usrp_gain_db: default_usrp_gain(),
-
-            transport: TransportPreference::Auto,
-            rtl_tcp_host: "127.0.0.1".to_string(),
-            rtl_tcp_port: network::rtl_tcp::DEFAULT_PORT,
-            spyserver_host: "127.0.0.1".to_string(),
-            spyserver_port: network::spyserver::DEFAULT_PORT,
-            spyserver_gain: 14,
-            pluto_net_host: "192.168.2.1".to_string(),
-            pluto_net_port: network::iiod::DEFAULT_PORT,
-            soapy_host: "127.0.0.1".to_string(),
-            soapy_port: network::soapy_remote::DEFAULT_PORT,
-            soapy_driver_args: "".to_string(),
-            soapy_agc: true,
-            soapy_gain_db: 30.0,
-            ws_path: "".to_string(),
+            ws_url: default_ws_url(),
+            ws_format: WsIqFormat::Cs16Le,
+            ws_json_control: true,
         }
     }
 }
@@ -241,6 +211,10 @@ pub struct SharedHardwareState {
     pub last_error: Option<String>,
     pub paired_usb_devices: Vec<UsbDeviceInfo>,
     pub selected_usb_id: Option<u32>,
+    pub local_network_perm: LocalNetworkPermState,
+    pub loopback_network_perm: LocalNetworkPermState,
+    pub origin_is_public: bool,
+    pub lna_requesting: bool,
     pub effective_sample_rate_hz: u32,
     pub iq_chunks: VecDeque<Vec<Complex32>>,
     pub live_commands: VecDeque<LiveCommand>,
@@ -259,6 +233,10 @@ impl Default for SharedHardwareState {
             last_error: None,
             paired_usb_devices: Vec::new(),
             selected_usb_id: None,
+            local_network_perm: LocalNetworkPermState::Unknown,
+            loopback_network_perm: LocalNetworkPermState::Unknown,
+            origin_is_public: false,
+            lna_requesting: false,
             effective_sample_rate_hz: 2_400_000,
             iq_chunks: VecDeque::with_capacity(32),
             live_commands: VecDeque::new(),
@@ -270,6 +248,20 @@ impl Default for SharedHardwareState {
 }
 
 impl SharedHardwareState {
+    pub fn perm_for_space(&self, space: AddressSpaceKind) -> LocalNetworkPermState {
+        match space {
+            AddressSpaceKind::Public => LocalNetworkPermState::NotRequired,
+            AddressSpaceKind::Loopback => self.loopback_network_perm,
+            AddressSpaceKind::Local => self.local_network_perm,
+        }
+    }
+
+    pub fn apply_lna_snapshot(&mut self, snap: &network::LnaPermissionSnapshot) {
+        self.origin_is_public = snap.origin_space == "public";
+        self.local_network_perm = LocalNetworkPermState::from_js_str(&snap.local_network);
+        self.loopback_network_perm = LocalNetworkPermState::from_js_str(&snap.loopback_network);
+    }
+
     pub fn push_iq(&mut self, chunk: Vec<Complex32>, raw_bytes: usize) {
         if chunk.is_empty() {
             return;
@@ -293,12 +285,95 @@ impl HardwareController {
             shared: Rc::new(RefCell::new(SharedHardwareState::default())),
         };
         ctrl.refresh_paired_usb();
+        ctrl.refresh_lna_permissions();
         ctrl
     }
 
     pub fn is_running(&self) -> bool {
         let st = self.shared.borrow();
         st.running || st.connecting
+    }
+
+    pub fn refresh_lna_permissions(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let shared = self.shared.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(val) = js_bridge::js_lna_query_permissions().await {
+                    if let Some(json) = val.as_string() {
+                        if let Ok(snap) =
+                            serde_json::from_str::<network::LnaPermissionSnapshot>(&json)
+                        {
+                            shared.borrow_mut().apply_lna_snapshot(&snap);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn request_local_network_access(&self, settings: &SourceSettings, ctx: egui::Context) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (raw_url, port_hint) = settings.active_network_target();
+            let target_url = raw_url.trim().to_string();
+            let target_space = settings.target_address_space();
+            let shared = self.shared.clone();
+            {
+                let mut st = shared.borrow_mut();
+                if st.lna_requesting {
+                    return;
+                }
+                st.lna_requesting = true;
+                st.last_error = None;
+                st.status_message = "Allow Local Network Access in Chrome popup...".to_string();
+            }
+            ctx.request_repaint();
+
+            wasm_bindgen_futures::spawn_local(async move {
+                match js_bridge::js_lna_request_access(&target_url, port_hint).await {
+                    Ok(val) => {
+                        let mut st = shared.borrow_mut();
+                        st.lna_requesting = false;
+                        if let Some(json) = val.as_string() {
+                            if let Ok(snap) =
+                                serde_json::from_str::<network::LnaPermissionSnapshot>(&json)
+                            {
+                                st.apply_lna_snapshot(&snap);
+                            }
+                        }
+                        st.last_error = None;
+                        st.status_message = match st.perm_for_space(target_space) {
+                            LocalNetworkPermState::Granted | LocalNetworkPermState::NotRequired => {
+                                "Local network access granted".to_string()
+                            }
+                            _ => "Local network ready".to_string(),
+                        };
+                    }
+                    Err(e) => {
+                        let err_msg = js_bridge::format_js_err(e);
+                        if let Ok(val) = js_bridge::js_lna_query_permissions().await {
+                            if let Some(json) = val.as_string() {
+                                if let Ok(snap) =
+                                    serde_json::from_str::<network::LnaPermissionSnapshot>(&json)
+                                {
+                                    shared.borrow_mut().apply_lna_snapshot(&snap);
+                                }
+                            }
+                        }
+                        let mut st = shared.borrow_mut();
+                        st.lna_requesting = false;
+                        st.status_message = "Local network blocked".to_string();
+                        st.last_error = Some(err_msg);
+                    }
+                }
+                ctx.request_repaint();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (settings, ctx);
+        }
     }
 
     pub fn refresh_paired_usb(&self) {
@@ -534,7 +609,6 @@ mod wasm_runners {
                 return Ok(matching.id);
             }
         }
-        let t0 = web_time::Instant::now();
         match webusb::io::request_device(kind.usb_filters_json()).await {
             Ok(dev) => {
                 let id = dev.id;
@@ -546,14 +620,7 @@ mod wasm_runners {
                 Ok(id)
             }
             Err(err) => {
-                // Detect embedded webview auto-cancelled WebUSB chooser (< 80 ms rejection without showing UI) on local loopback server
-                if kind == SourceKind::RtlSdrUsb
-                    && js_bridge::js_is_loopback_host()
-                    && t0.elapsed().as_millis() < 80
-                    && (err.contains("No device selected") || err.contains("NotFoundError"))
-                {
-                    Err("__EMBEDDED_WEBVIEW_RTL_FALLBACK__".to_string())
-                } else if err.contains("No device selected") || err.contains("NotFoundError") {
+                if err.contains("No device selected") || err.contains("NotFoundError") {
                     Err("No WebUSB SDR selected. Plug in your USB SDR and click 'Pair USB SDR'.".to_string())
                 } else {
                     Err(err)
@@ -568,16 +635,7 @@ mod wasm_runners {
         initial_freq_hz: u64,
         ctx: egui::Context,
     ) -> Result<(), String> {
-        let dev_id = match resolve_usb_device_id(&shared, settings.kind).await {
-            Ok(id) => id,
-            Err(e) if e == "__EMBEDDED_WEBVIEW_RTL_FALLBACK__" => {
-                log::info!(
-                    "[TekkSDR] Embedded webview auto-cancelled WebUSB chooser; falling back to local /ws/rtlsdr bridge"
-                );
-                return run_local_rtlsdr_ws_fallback(shared, settings, initial_freq_hz, ctx).await;
-            }
-            Err(e) => return Err(e),
-        };
+        let dev_id = resolve_usb_device_id(&shared, settings.kind).await?;
 
         match settings.kind {
             SourceKind::RtlSdrUsb => {
@@ -881,315 +939,52 @@ mod wasm_runners {
         }
     }
 
-    async fn run_local_rtlsdr_ws_fallback(
-        shared: Rc<RefCell<SharedHardwareState>>,
-        settings: SourceSettings,
-        initial_freq_hz: u64,
-        ctx: egui::Context,
-    ) -> Result<(), String> {
-        let remote_closed_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let rtl_parser = Rc::new(RefCell::new(network::rtl_tcp::RtlTcpStreamParser::default()));
-        let shared_cb = shared.clone();
-        let ctx_cb = ctx.clone();
-        let rtl_p_cb = rtl_parser.clone();
-
-        let on_chunk = Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
-            let bytes = arr.to_vec();
-            let raw_len = bytes.len();
-            let mut iq = Vec::<Complex32>::new();
-            let mut parser = rtl_p_cb.borrow_mut();
-            parser.ingest(&bytes, &mut iq);
-            let mut st = shared_cb.borrow_mut();
-            if let Some((tuner, _)) = parser.detected_tuner {
-                st.status_message = format!("Streaming RTL-SDR ({tuner})");
-            }
-            st.push_iq(iq, raw_len);
-            ctx_cb.request_repaint();
-        });
-
-        let closed_cb_ref = remote_closed_err.clone();
-        let shared_close = shared.clone();
-        let ctx_close = ctx.clone();
-        let on_close = Closure::<dyn FnMut(String)>::new(move |reason: String| {
-            let mut slot = closed_cb_ref.borrow_mut();
-            if slot.is_none() {
-                *slot = Some(reason);
-            }
-            shared_close.borrow_mut().stop_flag = true;
-            ctx_close.request_repaint();
-        });
-
-        let conn_val = js_bridge::js_net_connect(
-            "rtlsdr_ws",
-            "127.0.0.1",
-            0,
-            "",
-            on_chunk.as_ref().unchecked_ref(),
-            on_close.as_ref().unchecked_ref(),
-        )
-        .await
-        .map_err(js_bridge::format_js_err)?;
-
-        let conn_json = conn_val.as_string().ok_or("Invalid socket info")?;
-        let sock_info: network::ConnectedSocketInfo =
-            serde_json::from_str(&conn_json).map_err(|e| e.to_string())?;
-        let conn_id = sock_info.id;
-
-        let setup = network::rtl_tcp::encode_initial_setup(
-            initial_freq_hz,
-            settings.sample_rate_hz,
-            settings.rtl_tuner_agc,
-            settings.rtl_digital_agc,
-            settings.rtl_gain_tenths_db,
-            settings.ppm_correction,
-            settings.rtl_direct_sampling,
-            settings.rtl_offset_tuning,
-            settings.bias_tee,
-        );
-        js_bridge::js_net_send(conn_id, &setup)
-            .await
-            .map_err(js_bridge::format_js_err)?;
-
-        {
-            let mut st = shared.borrow_mut();
-            st.connecting = false;
-            st.running = true;
-            st.active_transport_label = sock_info.transport;
-            st.status_message = "Streaming RTL-SDR (USB)".to_string();
-        }
-        ctx.request_repaint();
-
-        loop {
-            let cmds: Vec<LiveCommand> = {
-                let mut st = shared.borrow_mut();
-                if st.stop_flag {
-                    break;
-                }
-                st.live_commands.drain(..).collect()
-            };
-            for cmd in cmds {
-                let mut pkt = Vec::new();
-                match cmd {
-                    LiveCommand::SetCenterFreq(f) => {
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_FREQ,
-                            f as u32,
-                        ));
-                    }
-                    LiveCommand::UpdateGains(s) => {
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_FREQ_CORRECTION,
-                            s.ppm_correction as u32,
-                        ));
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_AGC_MODE,
-                            if s.rtl_digital_agc { 1 } else { 0 },
-                        ));
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_GAIN_MODE,
-                            if s.rtl_tuner_agc { 0 } else { 1 },
-                        ));
-                        if !s.rtl_tuner_agc {
-                            pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                                network::rtl_tcp::CMD_SET_GAIN,
-                                s.rtl_gain_tenths_db.max(0) as u32,
-                            ));
-                        }
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_BIAS_TEE,
-                            if s.bias_tee { 1 } else { 0 },
-                        ));
-                    }
-                }
-                if !pkt.is_empty() {
-                    let _ = js_bridge::js_net_send(conn_id, &pkt).await;
-                }
-            }
-            sleep_ms(20).await;
-        }
-
-        js_bridge::js_net_close(conn_id);
-        drop(on_chunk);
-        drop(on_close);
-        if let Some(e) = remote_closed_err.borrow_mut().take() {
-            return Err(e);
-        }
-        Ok(())
-    }
-
     pub async fn run_network_session(
         shared: Rc<RefCell<SharedHardwareState>>,
         settings: SourceSettings,
         initial_freq_hz: u64,
         ctx: egui::Context,
     ) -> Result<(), String> {
-        let (js_mode, host, port) = match settings.kind {
-            SourceKind::UsrpUhdNet => ("usrp_ws", settings.usrp_host.clone(), 0u16),
-            SourceKind::RtlTcpNet => (
-                settings.transport.js_mode(),
-                settings.rtl_tcp_host.clone(),
-                settings.rtl_tcp_port,
-            ),
-            SourceKind::SpyServerNet => (
-                settings.transport.js_mode(),
-                settings.spyserver_host.clone(),
-                settings.spyserver_port,
-            ),
-            SourceKind::PlutoIiodNet => (
-                settings.transport.js_mode(),
-                settings.pluto_net_host.clone(),
-                settings.pluto_net_port,
-            ),
-            SourceKind::SoapyRemoteNet => (
-                settings.transport.js_mode(),
-                settings.soapy_host.clone(),
-                settings.soapy_port,
-            ),
-            _ => return Err("Invalid network source".into()),
-        };
+        if settings.kind.sanitize() != SourceKind::WebSocketIq {
+            return Err("Unsupported network source".into());
+        }
+
+        let ws_url = settings.ws_url.trim().to_string();
+        let ws_format = settings.ws_format;
+        let ws_json_control = settings.ws_json_control;
 
         let remote_closed_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let conn_id_cell: Rc<RefCell<Option<u32>>> = Rc::new(RefCell::new(None));
+        let ws_parser = Rc::new(RefCell::new(network::WsIqStreamParser::default()));
 
-        let rtl_parser = Rc::new(RefCell::new(network::rtl_tcp::RtlTcpStreamParser::default()));
-        let spy_parser = Rc::new(RefCell::new(network::spyserver::SpyServerParser::default()));
-        let spy_dev_info: Rc<RefCell<Option<network::spyserver::SpyServerDeviceInfo>>> =
-            Rc::new(RefCell::new(None));
-        let (iiod_init_bytes, iiod_init_acks) = network::iiod::build_initial_iiod_batch(
-            initial_freq_hz,
-            settings.sample_rate_hz,
-            settings.pluto_agc,
-            settings.pluto_gain_db,
-        );
-        let iiod_parser = Rc::new(RefCell::new(network::iiod::IiodStreamParser::new(
-            iiod_init_acks,
-        )));
-        let soapy_parser =
-            Rc::new(RefCell::new(network::soapy_remote::SoapyStreamParser::default()));
-
-        let kind = settings.kind;
-        let target_sr = settings.sample_rate_hz;
-        let spy_gain_init = settings.spyserver_gain;
         let shared_cb = shared.clone();
         let ctx_cb = ctx.clone();
-        let conn_id_cb = conn_id_cell.clone();
         let remote_err_cb = remote_closed_err.clone();
-        let rtl_p_cb = rtl_parser.clone();
-        let spy_p_cb = spy_parser.clone();
-        let spy_info_cb = spy_dev_info.clone();
-        let iiod_p_cb = iiod_parser.clone();
-        let soapy_p_cb = soapy_parser.clone();
+        let parser_cb = ws_parser.clone();
 
         let on_chunk = Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
             let bytes = arr.to_vec();
             let raw_len = bytes.len();
-            match kind {
-                SourceKind::UsrpUhdNet => {
-                    if let Some(frame) = network::usrp_uhd::parse_usrp_ws_frame(&bytes) {
-                        match frame {
-                            network::usrp_uhd::UsrpFrame::Event(ev) => {
-                                if ev.event_type == "error" {
-                                    log::error!("[USRP UHD] {}", ev.message);
-                                    *remote_err_cb.borrow_mut() = Some(ev.message);
-                                    shared_cb.borrow_mut().stop_flag = true;
-                                } else {
-                                    log::info!(
-                                        "[USRP UHD] {} (rate={} Hz): {}",
-                                        ev.device,
-                                        ev.rate,
-                                        ev.message
-                                    );
-                                    let mut st = shared_cb.borrow_mut();
-                                    if ev.rate > 0 {
-                                        st.effective_sample_rate_hz = ev.rate;
-                                    }
-                                    if !ev.message.is_empty() {
-                                        st.status_message = ev.message;
-                                    } else if !ev.device.is_empty() {
-                                        st.status_message = format!("USRP: {}", ev.device);
-                                    }
-                                }
-                            }
-                            network::usrp_uhd::UsrpFrame::Iq(iq) => {
-                                shared_cb.borrow_mut().push_iq(iq, raw_len);
-                            }
-                        }
+            let mut iq = Vec::<Complex32>::new();
+            let ev = parser_cb.borrow_mut().ingest(&bytes, ws_format, &mut iq);
+            if let Some(ev) = ev {
+                match ev {
+                    network::WsStreamEvent::Error(msg) => {
+                        *remote_err_cb.borrow_mut() = Some(msg);
+                        shared_cb.borrow_mut().stop_flag = true;
                     }
-                }
-                SourceKind::RtlTcpNet => {
-                    let mut iq = Vec::<Complex32>::new();
-                    let mut parser = rtl_p_cb.borrow_mut();
-                    parser.ingest(&bytes, &mut iq);
-                    let mut st = shared_cb.borrow_mut();
-                    if let Some((tuner, _)) = parser.detected_tuner {
-                        st.status_message = format!("rtl_tcp connected ({tuner})");
-                    }
-                    st.push_iq(iq, raw_len);
-                }
-                SourceKind::SpyServerNet => {
-                    let events = spy_p_cb.borrow_mut().ingest(&bytes);
-                    for ev in events {
-                        match ev {
-                            network::spyserver::SpyServerEvent::DeviceInfo(info) => {
-                                let (stage, eff_sr) = info.best_decimation_for_rate(target_sr);
-                                let forced_fmt = info.forced_iq_format;
-                                let name = info.device_name();
-                                *spy_info_cb.borrow_mut() = Some(info);
-                                {
-                                    let mut st = shared_cb.borrow_mut();
-                                    st.effective_sample_rate_hz = eff_sr;
-                                    st.status_message = format!("SpyServer: {name}");
-                                }
-                                if let Some(cid) = *conn_id_cb.borrow() {
-                                    let cfg_bytes = network::spyserver::encode_stream_config(
-                                        initial_freq_hz,
-                                        stage,
-                                        spy_gain_init,
-                                        forced_fmt,
-                                    );
-                                    wasm_bindgen_futures::spawn_local(async move {
-                                        let _ = js_bridge::js_net_send(cid, &cfg_bytes).await;
-                                    });
-                                }
-                            }
-                            network::spyserver::SpyServerEvent::ClientSync {
-                                can_control, ..
-                            } => {
-                                shared_cb.borrow_mut().status_message = if can_control {
-                                    "SpyServer streaming (Full Control)".into()
-                                } else {
-                                    "SpyServer streaming (Shared Read-Only)".into()
-                                };
-                            }
-                            network::spyserver::SpyServerEvent::IqSamples(iq) => {
-                                shared_cb.borrow_mut().push_iq(iq, raw_len);
-                            }
-                        }
-                    }
-                }
-                SourceKind::PlutoIiodNet => {
-                    let (chunks, need_next) = iiod_p_cb.borrow_mut().ingest(&bytes);
-                    {
+                    network::WsStreamEvent::Info { rate_hz, message } => {
                         let mut st = shared_cb.borrow_mut();
-                        for iq in chunks {
-                            st.push_iq(iq, raw_len);
+                        if let Some(sr) = rate_hz {
+                            st.effective_sample_rate_hz = sr;
                         }
-                    }
-                    if need_next {
-                        if let Some(cid) = *conn_id_cb.borrow() {
-                            let req = network::iiod::build_readbuf_cmd();
-                            wasm_bindgen_futures::spawn_local(async move {
-                                let _ = js_bridge::js_net_send(cid, &req).await;
-                            });
+                        if !message.is_empty() {
+                            st.status_message = message;
                         }
                     }
                 }
-                SourceKind::SoapyRemoteNet => {
-                    let mut iq = Vec::<Complex32>::new();
-                    soapy_p_cb.borrow_mut().ingest(&bytes, &mut iq);
-                    shared_cb.borrow_mut().push_iq(iq, raw_len);
-                }
-                _ => {}
+            }
+            if !iq.is_empty() {
+                shared_cb.borrow_mut().push_iq(iq, raw_len);
             }
             ctx_cb.request_repaint();
         });
@@ -1206,61 +1001,45 @@ mod wasm_runners {
             ctx_close.request_repaint();
         });
 
-        let conn_val = js_bridge::js_net_connect(
-            js_mode,
-            &host,
-            port,
-            &settings.ws_path,
+        let target_space = settings.target_address_space();
+        {
+            let mut st = shared.borrow_mut();
+            let cur_perm = st.perm_for_space(target_space);
+            if st.origin_is_public
+                && matches!(
+                    cur_perm,
+                    super::LocalNetworkPermState::Prompt | super::LocalNetworkPermState::Unknown
+                )
+            {
+                st.status_message = "Allow Local Network Access in Chrome popup...".to_string();
+                ctx.request_repaint();
+            }
+        }
+
+        let conn_res = js_bridge::js_ws_connect(
+            &ws_url,
             on_chunk.as_ref().unchecked_ref(),
             on_close.as_ref().unchecked_ref(),
         )
-        .await
-        .map_err(js_bridge::format_js_err)?;
+        .await;
 
+        if let Ok(val) = js_bridge::js_lna_query_permissions().await {
+            if let Some(json) = val.as_string() {
+                if let Ok(snap) = serde_json::from_str::<network::LnaPermissionSnapshot>(&json) {
+                    shared.borrow_mut().apply_lna_snapshot(&snap);
+                }
+            }
+        }
+
+        let conn_val = conn_res.map_err(js_bridge::format_js_err)?;
         let conn_json = conn_val.as_string().ok_or("Invalid socket info")?;
         let sock_info: network::ConnectedSocketInfo =
             serde_json::from_str(&conn_json).map_err(|e| e.to_string())?;
         let conn_id = sock_info.id;
-        *conn_id_cell.borrow_mut() = Some(conn_id);
 
-        let handshake = match settings.kind {
-            SourceKind::UsrpUhdNet => network::usrp_uhd::encode_open(
-                &settings.usrp_host,
-                &settings.usrp_args,
-                initial_freq_hz,
-                settings.sample_rate_hz,
-                settings.usrp_gain_db,
-                settings.usrp_agc,
-                &settings.usrp_antenna,
-                settings.usrp_channel,
-            ),
-            SourceKind::RtlTcpNet => network::rtl_tcp::encode_initial_setup(
-                initial_freq_hz,
-                settings.sample_rate_hz,
-                settings.rtl_tuner_agc,
-                settings.rtl_digital_agc,
-                settings.rtl_gain_tenths_db,
-                settings.ppm_correction,
-                settings.rtl_direct_sampling,
-                settings.rtl_offset_tuning,
-                settings.bias_tee,
-            ),
-            SourceKind::SpyServerNet => network::spyserver::encode_hello("TekkSDR"),
-            SourceKind::PlutoIiodNet => iiod_init_bytes,
-            SourceKind::SoapyRemoteNet => network::soapy_remote::encode_handshake_and_start(
-                &settings.soapy_driver_args,
-                initial_freq_hz,
-                settings.sample_rate_hz,
-                settings.soapy_agc,
-                settings.soapy_gain_db as f64,
-            ),
-            _ => Vec::new(),
-        };
-
-        if !handshake.is_empty() {
-            js_bridge::js_net_send(conn_id, &handshake)
-                .await
-                .map_err(js_bridge::format_js_err)?;
+        if ws_json_control {
+            let open_msg = network::encode_ws_open_json(initial_freq_hz, settings.sample_rate_hz);
+            let _ = js_bridge::js_ws_send_text(conn_id, &open_msg).await;
         }
 
         {
@@ -1268,11 +1047,7 @@ mod wasm_runners {
             st.connecting = false;
             st.running = true;
             st.active_transport_label = sock_info.transport;
-            st.status_message = if settings.kind == SourceKind::UsrpUhdNet {
-                format!("Opening USRP {}...", settings.usrp_host)
-            } else {
-                format!("Connected to {host}:{port}")
-            };
+            st.status_message = format!("Streaming WebSocket IQ ({})", ws_format.label());
         }
         ctx.request_repaint();
 
@@ -1285,112 +1060,12 @@ mod wasm_runners {
                 st.live_commands.drain(..).collect()
             };
 
-            for cmd in cmds {
-                let mut pkt = Vec::new();
-                match (settings.kind, cmd) {
-                    (SourceKind::UsrpUhdNet, LiveCommand::SetCenterFreq(f)) => {
-                        pkt.extend_from_slice(&network::usrp_uhd::encode_tune(f));
+            if ws_json_control {
+                for cmd in cmds {
+                    if let LiveCommand::SetCenterFreq(f) = cmd {
+                        let msg = network::encode_ws_tune_json(f);
+                        let _ = js_bridge::js_ws_send_text(conn_id, &msg).await;
                     }
-                    (SourceKind::UsrpUhdNet, LiveCommand::UpdateGains(s)) => {
-                        pkt.extend_from_slice(&network::usrp_uhd::encode_gain(
-                            s.usrp_gain_db,
-                            s.usrp_agc,
-                            &s.usrp_antenna,
-                        ));
-                    }
-                    (SourceKind::RtlTcpNet, LiveCommand::SetCenterFreq(f)) => {
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_FREQ,
-                            f as u32,
-                        ));
-                    }
-                    (SourceKind::RtlTcpNet, LiveCommand::UpdateGains(s)) => {
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_FREQ_CORRECTION,
-                            s.ppm_correction as u32,
-                        ));
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_AGC_MODE,
-                            if s.rtl_digital_agc { 1 } else { 0 },
-                        ));
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_GAIN_MODE,
-                            if s.rtl_tuner_agc { 0 } else { 1 },
-                        ));
-                        if !s.rtl_tuner_agc {
-                            pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                                network::rtl_tcp::CMD_SET_GAIN,
-                                s.rtl_gain_tenths_db.max(0) as u32,
-                            ));
-                        }
-                        pkt.extend_from_slice(&network::rtl_tcp::encode_command(
-                            network::rtl_tcp::CMD_SET_BIAS_TEE,
-                            if s.bias_tee { 1 } else { 0 },
-                        ));
-                    }
-                    (SourceKind::SpyServerNet, LiveCommand::SetCenterFreq(f)) => {
-                        pkt.extend_from_slice(&network::spyserver::encode_setting(
-                            network::spyserver::SETTING_IQ_FREQUENCY,
-                            f as u32,
-                        ));
-                    }
-                    (SourceKind::SpyServerNet, LiveCommand::UpdateGains(s)) => {
-                        pkt.extend_from_slice(&network::spyserver::encode_setting(
-                            network::spyserver::SETTING_GAIN,
-                            s.spyserver_gain,
-                        ));
-                        if let Some(info) = spy_dev_info.borrow().as_ref() {
-                            let (stage, eff_sr) = info.best_decimation_for_rate(s.sample_rate_hz);
-                            shared.borrow_mut().effective_sample_rate_hz = eff_sr;
-                            pkt.extend_from_slice(&network::spyserver::encode_setting(
-                                network::spyserver::SETTING_IQ_DECIMATION,
-                                stage,
-                            ));
-                        }
-                    }
-                    (SourceKind::PlutoIiodNet, LiveCommand::SetCenterFreq(f)) => {
-                        iiod_parser.borrow_mut().pending_cmd_acks += 1;
-                        pkt.extend_from_slice(&webusb::plutosdr::build_iiod_writeattr(
-                            "ad9361-phy",
-                            "OUTPUT altvoltage0",
-                            "frequency",
-                            &f.clamp(70_000_000, 6_000_000_000).to_string(),
-                        ));
-                    }
-                    (SourceKind::PlutoIiodNet, LiveCommand::UpdateGains(s)) => {
-                        let mode = if s.pluto_agc { "slow_attack" } else { "manual" };
-                        let mut acks = 1;
-                        pkt.extend_from_slice(&webusb::plutosdr::build_iiod_writeattr(
-                            "ad9361-phy",
-                            "INPUT voltage0",
-                            "gain_control_mode",
-                            mode,
-                        ));
-                        if !s.pluto_agc {
-                            acks += 1;
-                            pkt.extend_from_slice(&webusb::plutosdr::build_iiod_writeattr(
-                                "ad9361-phy",
-                                "INPUT voltage0",
-                                "hardwaregain",
-                                &s.pluto_gain_db.clamp(-3, 71).to_string(),
-                            ));
-                        }
-                        iiod_parser.borrow_mut().pending_cmd_acks += acks;
-                    }
-                    (SourceKind::SoapyRemoteNet, LiveCommand::SetCenterFreq(f)) => {
-                        pkt.extend_from_slice(&network::soapy_remote::encode_set_frequency(f));
-                    }
-                    (SourceKind::SoapyRemoteNet, LiveCommand::UpdateGains(s)) => {
-                        pkt.extend_from_slice(&network::soapy_remote::encode_set_gain(
-                            s.soapy_agc,
-                            s.soapy_gain_db as f64,
-                        ));
-                    }
-                    _ => {}
-                }
-
-                if !pkt.is_empty() {
-                    let _ = js_bridge::js_net_send(conn_id, &pkt).await;
                 }
             }
 
@@ -1414,5 +1089,38 @@ mod wasm_runners {
             }
         });
         let _ = wasm_bindgen_futures::JsFuture::from(p).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockStorage(String);
+    impl eframe::Storage for MockStorage {
+        fn get_string(&self, _key: &str) -> Option<String> {
+            Some(self.0.clone())
+        }
+        fn set_string(&mut self, _key: &str, _value: String) {}
+        fn remove_string(&mut self, _key: &str) {}
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn legacy_removed_network_sources_migrate_cleanly_from_storage() {
+        let storage = MockStorage(
+            r#"(kind:UsrpUhdNet,sample_rate_hz:2000000,usrp_host:"192.168.5.10")"#.to_string(),
+        );
+        let mut parsed: SourceSettings =
+            eframe::get_value(&storage, "source").expect("eframe storage migration");
+        parsed.sanitize();
+        assert_eq!(parsed.kind, SourceKind::RtlSdrUsb);
+        assert_eq!(parsed.ws_url, network::DEFAULT_WS_IQ_URL);
+
+        let legacy_json = r#"{"kind":"SpyServerNet","sample_rate_hz":2000000}"#;
+        let mut parsed_json: SourceSettings =
+            serde_json::from_str(legacy_json).expect("JSON migration");
+        parsed_json.sanitize();
+        assert_eq!(parsed_json.kind, SourceKind::RtlSdrUsb);
     }
 }

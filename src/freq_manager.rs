@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::dsp::demod::DemodMode;
 use crate::geo_presets::{build_localized_bookmarks, GeoLocationInfo};
 
-pub const CURRENT_PRESET_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_PRESET_SCHEMA_VERSION: u32 = 3;
 
 pub const LIST_GENERAL: &str = "General";
 pub const LIST_FM_BROADCAST: &str = "FM Broadcast";
@@ -33,6 +33,8 @@ pub struct FrequencyBookmark {
     pub mode: DemodMode,
     #[serde(default)]
     pub user_custom: bool,
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -272,6 +274,10 @@ pub struct FrequencyManagerState {
     #[serde(default)]
     pub detected_location: String,
     #[serde(default)]
+    pub verified_sources_summary: String,
+    #[serde(default)]
+    pub repeaterbook_configured: bool,
+    #[serde(default)]
     pub preset_schema_version: u32,
     #[serde(skip)]
     pub locating_in_progress: bool,
@@ -296,36 +302,31 @@ impl Default for FrequencyManagerState {
             selected_list: LIST_GENERAL.to_string(),
             bookmarks: vec![
                 FrequencyBookmark {
-                    name: "FM 100.1 MHz".into(),
-                    list_name: LIST_GENERAL.into(),
-                    frequency_hz: 100_100_000,
-                    bandwidth_hz: 200_000.0,
-                    mode: DemodMode::Wfm,
-                    user_custom: false,
-                },
-                FrequencyBookmark {
-                    name: "Air Emergency".into(),
+                    name: "Air Emergency Guard".into(),
                     list_name: LIST_AVIATION_MARINE.into(),
                     frequency_hz: 121_500_000,
                     bandwidth_hz: 10_000.0,
                     mode: DemodMode::Am,
                     user_custom: false,
+                    source: "ICAO Annex 10".into(),
                 },
                 FrequencyBookmark {
-                    name: "Marine Ch 16".into(),
+                    name: "Marine Ch 16 Distress".into(),
                     list_name: LIST_AVIATION_MARINE.into(),
                     frequency_hz: 156_800_000,
                     bandwidth_hz: 12_500.0,
                     mode: DemodMode::Nfm,
                     user_custom: false,
+                    source: "ITU RR App 18".into(),
                 },
                 FrequencyBookmark {
-                    name: "2m Calling FM".into(),
+                    name: "2m Calling FM (R1)".into(),
                     list_name: LIST_AMATEUR_RADIO.into(),
                     frequency_hz: 145_500_000,
                     bandwidth_hz: 12_500.0,
                     mode: DemodMode::Nfm,
                     user_custom: false,
+                    source: "IARU R1 Bandplan".into(),
                 },
                 FrequencyBookmark {
                     name: "20m FT8".into(),
@@ -334,6 +335,7 @@ impl Default for FrequencyManagerState {
                     bandwidth_hz: 3_000.0,
                     mode: DemodMode::Usb,
                     user_custom: false,
+                    source: "IARU Bandplan".into(),
                 },
                 FrequencyBookmark {
                     name: "ISS Voice Downlink".into(),
@@ -342,36 +344,42 @@ impl Default for FrequencyManagerState {
                     bandwidth_hz: 12_500.0,
                     mode: DemodMode::Nfm,
                     user_custom: false,
+                    source: "ARISS / IARU".into(),
                 },
                 FrequencyBookmark {
-                    name: "Meteor-M2 LRPT".into(),
+                    name: "Meteor-M N2-3/4 LRPT".into(),
                     list_name: LIST_SATELLITES.into(),
                     frequency_hz: 137_900_000,
                     bandwidth_hz: 120_000.0,
                     mode: DemodMode::Raw,
                     user_custom: false,
+                    source: "WMO OSCAR".into(),
                 },
                 FrequencyBookmark {
-                    name: "ISM 433.92".into(),
+                    name: "PMR446 Ch 1".into(),
                     list_name: LIST_ISM_PMR.into(),
-                    frequency_hz: 433_920_000,
-                    bandwidth_hz: 25_000.0,
-                    mode: DemodMode::Am,
+                    frequency_hz: 446_006_250,
+                    bandwidth_hz: 12_500.0,
+                    mode: DemodMode::Nfm,
                     user_custom: false,
+                    source: "ECC/DEC/(15)05".into(),
                 },
                 FrequencyBookmark {
-                    name: "ADS-B 1090".into(),
+                    name: "ADS-B 1090 MHz".into(),
                     list_name: LIST_GENERAL.into(),
                     frequency_hz: 1_090_000_000,
                     bandwidth_hz: 240_000.0,
                     mode: DemodMode::Raw,
                     user_custom: false,
+                    source: "ICAO Annex 10".into(),
                 },
             ],
             selected_index: None,
             show_bookmarks_in_spectrum: true,
             show_band_plan: true,
             detected_location: String::new(),
+            verified_sources_summary: "ITU/CEPT".to_string(),
+            repeaterbook_configured: false,
             preset_schema_version: 0,
             locating_in_progress: false,
             editor_open: false,
@@ -451,6 +459,12 @@ impl FrequencyManagerState {
         self.bookmarks = localized;
         self.selected_index = None;
         self.detected_location = geo.display_badge();
+        self.verified_sources_summary = if geo.verified_sources.is_empty() {
+            "ITU/CEPT".to_string()
+        } else {
+            geo.verified_sources.join(" · ")
+        };
+        self.repeaterbook_configured = geo.repeaterbook_configured;
         self.preset_schema_version = CURRENT_PRESET_SCHEMA_VERSION;
         self.locating_in_progress = false;
     }

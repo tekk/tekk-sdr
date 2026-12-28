@@ -6,9 +6,12 @@ use crate::colormaps::ColorMap;
 use crate::dsp::agc::AgcMode;
 use crate::dsp::demod::{DeemphasisMode, DemodConfig, DemodMode};
 use crate::dsp::fft::{FftWindow, SpectrumEngine};
+use crate::dsp::rds::RdsSnapshot;
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
 use crate::hardware::js_bridge;
-use crate::hardware::network::{usrp_uhd, TransportPreference};
+use crate::hardware::network::{
+    AddressSpaceKind, LocalNetworkPermState, WsIqFormat, WS_SAMPLE_RATES,
+};
 use crate::hardware::webusb::{airspy, hackrf, plutosdr, rtlsdr};
 use crate::hardware::{HardwareController, SourceKind, SourceSettings};
 use crate::recorder::{RecordMode, WavRecorder, WavSampleFormat};
@@ -45,6 +48,8 @@ pub struct SidebarActions {
     pub source_gain_changed: bool,
     pub auto_range_fft: bool,
     pub clear_fft_peaks: bool,
+    pub reset_rds: bool,
+    pub close_mobile_drawer: bool,
     pub apply_bookmark: Option<FrequencyBookmark>,
     pub refresh_geo_frequencies: bool,
     pub start_recording: bool,
@@ -59,14 +64,39 @@ pub fn show_sidebar(
     hardware: &HardwareController,
     demod_cfg: &mut DemodConfig,
     stereo_locked: bool,
+    rds: &RdsSnapshot,
     squelch_power_db: f32,
     audio: &mut AudioOutputEngine,
     display: &mut DisplaySettings,
     freq_mgr: &mut FrequencyManagerState,
     recorder: &mut WavRecorder,
     vfo_freq_hz: u64,
+    is_mobile: bool,
+    is_portrait: bool,
 ) -> SidebarActions {
     let mut actions = SidebarActions::default();
+
+    if is_portrait {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("TekkSDR Controls")
+                    .strong()
+                    .color(theme::ACCENT_CYAN),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("✕ Spectrum").strong().color(Color32::WHITE))
+                            .fill(theme::ACCENT_BLUE),
+                    )
+                    .clicked()
+                {
+                    actions.close_mobile_drawer = true;
+                }
+            });
+        });
+        ui.add_space(3.0);
+    }
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -89,16 +119,13 @@ pub fn show_sidebar(
                                 {
                                     // Snap to a sensible default sample rate per hardware family
                                     source_cfg.sample_rate_hz = match k {
-                                        SourceKind::RtlSdrUsb | SourceKind::RtlTcpNet => 2_400_000,
-                                        SourceKind::HackRfUsb => 8_000_000,
-                                        SourceKind::AirspyUsb => 3_000_000,
-                                        SourceKind::PlutoSdrUsb | SourceKind::PlutoIiodNet => {
+                                        SourceKind::RtlSdrUsb | SourceKind::PlutoSdrUsb => {
                                             2_400_000
                                         }
-                                        SourceKind::UsrpUhdNet => 2_000_000,
-                                        SourceKind::SpyServerNet | SourceKind::SoapyRemoteNet => {
-                                            2_000_000
-                                        }
+                                        SourceKind::HackRfUsb => 8_000_000,
+                                        SourceKind::AirspyUsb => 3_000_000,
+                                        SourceKind::WebSocketIq => 2_000_000,
+                                        SourceKind::LegacyRemoved => 2_400_000,
                                     };
                                 }
                             }
@@ -110,7 +137,7 @@ pub fn show_sidebar(
                 if source_cfg.kind.is_webusb() {
                     show_webusb_controls(ui, source_cfg, hardware, is_running, &mut actions);
                 } else {
-                    show_network_controls(ui, source_cfg, hardware, is_running, &mut actions);
+                    show_network_controls(ui, source_cfg, hardware, is_running);
                 }
 
                 ui.separator();
@@ -264,6 +291,100 @@ pub fn show_sidebar(
                                     }
                                 });
                         });
+
+                        ui.add_space(4.0);
+                        // Live IEC 62106 57 kHz RDS Decoder Panel
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(14, 18, 23))
+                            .stroke(Stroke::new(
+                                1.0,
+                                if rds.synced {
+                                    theme::ACCENT_BLUE
+                                } else {
+                                    theme::BORDER_SUBTLE
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (dot, col) = if rds.synced {
+                                        ("● RDS 57k", theme::PLAY_GREEN)
+                                    } else {
+                                        ("○ RDS 57k", theme::TEXT_MUTED)
+                                    };
+                                    ui.label(RichText::new(dot).small().strong().color(col));
+                                    if let Some(pi_hex) = rds.pi_hex() {
+                                        ui.label(
+                                            RichText::new(format!("PI:{pi_hex}"))
+                                                .small()
+                                                .monospace()
+                                                .color(theme::ACCENT_CYAN),
+                                        );
+                                    }
+                                    if rds.tp {
+                                        ui.label(RichText::new("TP").small().strong().color(theme::WARN_AMBER));
+                                    }
+                                    if rds.ta {
+                                        ui.label(RichText::new("TA").small().strong().color(theme::STOP_RED));
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if rds.has_any_data() && ui.small_button("CLR").on_hover_text("Clear decoded RDS data").clicked() {
+                                                actions.reset_rds = true;
+                                            }
+                                        },
+                                    );
+                                });
+
+                                let ps_display = if rds.ps.trim().is_empty() {
+                                    "--------"
+                                } else {
+                                    rds.ps.as_str()
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(ps_display)
+                                            .font(egui::FontId::new(15.0, egui::FontFamily::Monospace))
+                                            .strong()
+                                            .color(if rds.ps.trim().is_empty() {
+                                                theme::TEXT_DIM_DIGIT
+                                            } else {
+                                                Color32::WHITE
+                                            }),
+                                    );
+                                    if !rds.pty_label.is_empty() {
+                                        ui.label(
+                                            RichText::new(rds.pty_label)
+                                                .small()
+                                                .color(theme::ACCENT_CYAN),
+                                        );
+                                    }
+                                });
+
+                                if !rds.radiotext.is_empty() {
+                                    ui.label(
+                                        RichText::new(&rds.radiotext)
+                                            .small()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                }
+                                if !rds.af_mhz.is_empty() {
+                                    let af_str: Vec<String> = rds
+                                        .af_mhz
+                                        .iter()
+                                        .take(6)
+                                        .map(|f| format!("{f:.1}"))
+                                        .collect();
+                                    ui.label(
+                                        RichText::new(format!("AF: {} MHz", af_str.join(", ")))
+                                            .small()
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                }
+                            });
                     }
                     DemodMode::Nfm => {
                         ui.checkbox(&mut demod_cfg.nfm_deemphasis, "FM Audio De-emphasis");
@@ -478,6 +599,15 @@ pub fn show_sidebar(
                         });
                     });
 
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Sources:").small().color(theme::TEXT_MUTED));
+                        ui.label(
+                            RichText::new(&freq_mgr.verified_sources_summary)
+                                .small()
+                                .color(theme::PLAY_GREEN),
+                        );
+                    });
+
                     ui.horizontal(|ui| {
                         ui.label("List");
                         egui::ComboBox::from_id_salt("fm_list_combo")
@@ -588,6 +718,7 @@ pub fn show_sidebar(
                                             bandwidth_hz: freq_mgr.draft_bw_hz,
                                             mode: freq_mgr.draft_mode,
                                             user_custom: true,
+                                            source: "User".into(),
                                         };
                                         if let Some(idx) = freq_mgr.editing_index {
                                             if idx < freq_mgr.bookmarks.len() {
@@ -725,14 +856,26 @@ pub fn show_sidebar(
                                             meta_col,
                                         );
 
+                                        let src_note = if bm.source.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!(" [{}]", bm.source)
+                                        };
                                         let resp = resp.on_hover_text(format!(
-                                            "{} ({:.6} MHz, {})",
+                                            "{} ({:.6} MHz, {}){}",
                                             bm.name,
                                             bm.frequency_hz as f64 / 1_000_000.0,
-                                            bm.mode.label()
+                                            bm.mode.label(),
+                                            src_note
                                         ));
                                         if resp.clicked() {
                                             freq_mgr.selected_index = Some(idx);
+                                            if is_mobile {
+                                                actions.apply_bookmark = Some(bm.clone());
+                                                if is_portrait {
+                                                    actions.close_mobile_drawer = true;
+                                                }
+                                            }
                                         }
                                         if resp.double_clicked() {
                                             actions.apply_bookmark = Some(bm.clone());
@@ -863,9 +1006,11 @@ fn show_webusb_controls(
     let supported = js_bridge::js_webusb_supported();
     if !supported {
         ui.label(
-            RichText::new("WebUSB not available (requires Chromium/Chrome/Edge over HTTPS or localhost)")
-                .small()
-                .color(theme::WARN_AMBER),
+            RichText::new(
+                "WebUSB unavailable here — use Android Chrome + USB-C OTG, desktop Chromium, or select a Network SDR (RTL-TCP / SpyServer).",
+            )
+            .small()
+            .color(theme::WARN_AMBER),
         );
     }
 
@@ -1053,202 +1198,175 @@ fn show_webusb_controls(
     }
 }
 
-fn show_network_controls(
+fn show_lna_permission_bar(
     ui: &mut Ui,
-    cfg: &mut SourceSettings,
-    _hardware: &HardwareController,
+    cfg: &SourceSettings,
+    hardware: &HardwareController,
     is_running: bool,
-    actions: &mut SidebarActions,
 ) {
-    if cfg.kind == SourceKind::UsrpUhdNet {
-        ui.add_enabled_ui(!is_running, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("USRP IP");
-                ui.add(
-                    egui::TextEdit::singleline(&mut cfg.usrp_host)
-                        .hint_text("192.168.5.10")
-                        .desired_width(140.0),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label("UHD Args");
-                ui.add(
-                    egui::TextEdit::singleline(&mut cfg.usrp_args)
-                        .hint_text("auto (e.g. product=E200)")
-                        .desired_width(140.0),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label("Sample Rate");
-                egui::ComboBox::from_id_salt("usrp_sr_combo")
-                    .selected_text(format!("{:.2} MS/s", cfg.sample_rate_hz as f64 / 1e6))
-                    .show_ui(ui, |ui| {
-                        for &(sr, lbl) in usrp_uhd::SAMPLE_RATES {
-                            ui.selectable_value(&mut cfg.sample_rate_hz, sr, lbl);
-                        }
-                    });
-            });
-            ui.horizontal(|ui| {
-                ui.label("RX Channel");
-                egui::ComboBox::from_id_salt("usrp_ch_combo")
-                    .selected_text(format!("CH {}", cfg.usrp_channel))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut cfg.usrp_channel, 0, "CH 0 (RF A)");
-                        ui.selectable_value(&mut cfg.usrp_channel, 1, "CH 1 (RF B)");
-                    });
-            });
-        });
+    let target_space = cfg.target_address_space();
+    let (perm, lna_requesting) = {
+        let st = hardware.shared.borrow();
+        (st.perm_for_space(target_space), st.lna_requesting)
+    };
 
-        ui.horizontal(|ui| {
-            ui.label("Antenna");
-            egui::ComboBox::from_id_salt("usrp_ant_combo")
-                .selected_text(&cfg.usrp_antenna)
-                .show_ui(ui, |ui| {
-                    for &ant in usrp_uhd::ANTENNAS {
-                        if ui
-                            .selectable_value(&mut cfg.usrp_antenna, ant.to_string(), ant)
-                            .changed()
-                        {
-                            actions.source_gain_changed = true;
-                        }
-                    }
-                });
-        });
-
-        if ui.checkbox(&mut cfg.usrp_agc, "Hardware AGC").changed() {
-            actions.source_gain_changed = true;
-        }
-        ui.add_enabled_ui(!cfg.usrp_agc, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("RX Gain");
-                if ui
-                    .add(egui::Slider::new(&mut cfg.usrp_gain_db, 0.0..=73.0).suffix(" dB"))
-                    .changed()
-                {
-                    actions.source_gain_changed = true;
-                }
-            });
-        });
+    if target_space == AddressSpaceKind::Public {
+        ui.label(
+            RichText::new("● Target: Public endpoint")
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
         return;
     }
 
-    let has_direct_tcp = js_bridge::js_direct_sockets_supported();
+    match perm {
+        LocalNetworkPermState::NotRequired => {
+            ui.label(
+                RichText::new("● Local Network: Direct local origin")
+                    .small()
+                    .color(theme::PLAY_GREEN),
+            );
+        }
+        LocalNetworkPermState::Granted => {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("● Local Network: Allowed")
+                        .small()
+                        .strong()
+                        .color(theme::PLAY_GREEN),
+                );
+                if ui
+                    .add_enabled(
+                        !is_running && !lna_requesting,
+                        egui::Button::new("↻").min_size(egui::vec2(22.0, 0.0)),
+                    )
+                    .on_hover_text("Re-check Chrome Local Network Access permission")
+                    .clicked()
+                {
+                    hardware.refresh_lna_permissions();
+                }
+            });
+        }
+        LocalNetworkPermState::Denied => {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("✕ Local Network: Blocked")
+                        .small()
+                        .strong()
+                        .color(theme::STOP_RED),
+                );
+                if ui
+                    .add_enabled(
+                        !is_running && !lna_requesting,
+                        egui::Button::new("↻").min_size(egui::vec2(22.0, 0.0)),
+                    )
+                    .on_hover_text("Re-check Chrome Local Network Access permission")
+                    .clicked()
+                {
+                    hardware.refresh_lna_permissions();
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Open Chrome's address-bar site settings icon and set \"Local network\" to Allow.",
+                )
+                .small()
+                .color(theme::WARN_AMBER),
+            );
+        }
+        LocalNetworkPermState::Prompt | LocalNetworkPermState::Unknown => {
+            ui.horizontal(|ui| {
+                let btn_txt = if lna_requesting {
+                    "Waiting for Chrome..."
+                } else {
+                    "Allow Local Network"
+                };
+                if ui
+                    .add_enabled(
+                        !is_running && !lna_requesting,
+                        egui::Button::new(btn_txt),
+                    )
+                    .on_hover_text(
+                        "Ask Chrome for permission to access devices on your local network",
+                    )
+                    .clicked()
+                {
+                    hardware.request_local_network_access(cfg, ui.ctx().clone());
+                }
+                if ui
+                    .add_enabled(
+                        !is_running && !lna_requesting,
+                        egui::Button::new("↻").min_size(egui::vec2(22.0, 0.0)),
+                    )
+                    .on_hover_text("Refresh Chrome Local Network Access status")
+                    .clicked()
+                {
+                    hardware.refresh_lna_permissions();
+                }
+            });
+            let (note, col) = if lna_requesting {
+                (
+                    "● Confirm \"Allow\" in Chrome's local network popup",
+                    theme::WARN_AMBER,
+                )
+            } else {
+                (
+                    "◐ Chrome prompts to access local network devices",
+                    theme::ACCENT_CYAN,
+                )
+            };
+            ui.label(RichText::new(note).small().color(col));
+        }
+    }
+    ui.add_space(2.0);
+}
+
+fn show_network_controls(
+    ui: &mut Ui,
+    cfg: &mut SourceSettings,
+    hardware: &HardwareController,
+    is_running: bool,
+) {
+    show_lna_permission_bar(ui, cfg, hardware, is_running);
 
     ui.add_enabled_ui(!is_running, |ui| {
         ui.horizontal(|ui| {
-            ui.label("Transport");
-            egui::ComboBox::from_id_salt("net_transport_combo")
+            ui.label("WS URL");
+            ui.add(
+                egui::TextEdit::singleline(&mut cfg.ws_url)
+                    .hint_text("ws://192.168.1.50:8080/iq")
+                    .desired_width(ui.available_width() - 4.0),
+            );
+        });
+
+        ui.horizontal(|ui| {
+            ui.label("IQ Format");
+            egui::ComboBox::from_id_salt("ws_iq_format_combo")
                 .width(ui.available_width() - 4.0)
-                .selected_text(cfg.transport.label())
+                .selected_text(cfg.ws_format.label())
                 .show_ui(ui, |ui| {
-                    for t in TransportPreference::ALL {
-                        ui.selectable_value(&mut cfg.transport, t, t.label());
+                    for fmt in WsIqFormat::ALL {
+                        ui.selectable_value(&mut cfg.ws_format, fmt, fmt.label());
                     }
                 });
         });
 
-        let tcp_badge = if has_direct_tcp {
-            ("Direct Sockets TCPSocket: Available (IWA)", theme::PLAY_GREEN)
-        } else {
-            ("Direct TCP: Inactive (using WebSocket ws://)", theme::TEXT_MUTED)
-        };
-        ui.label(RichText::new(tcp_badge.0).small().color(tcp_badge.1));
-
-        let (host_ref, port_ref) = match cfg.kind {
-            SourceKind::RtlTcpNet => (&mut cfg.rtl_tcp_host, &mut cfg.rtl_tcp_port),
-            SourceKind::SpyServerNet => (&mut cfg.spyserver_host, &mut cfg.spyserver_port),
-            SourceKind::PlutoIiodNet => (&mut cfg.pluto_net_host, &mut cfg.pluto_net_port),
-            SourceKind::SoapyRemoteNet => (&mut cfg.soapy_host, &mut cfg.soapy_port),
-            _ => (&mut cfg.rtl_tcp_host, &mut cfg.rtl_tcp_port),
-        };
-
-        ui.horizontal(|ui| {
-            ui.label("Host");
-            ui.add(egui::TextEdit::singleline(host_ref).desired_width(120.0));
-            ui.label("Port");
-            ui.add(egui::DragValue::new(port_ref).range(1..=65535));
-        });
-
-        if cfg.transport != TransportPreference::DirectTcp {
-            ui.horizontal(|ui| {
-                ui.label("WS Path");
-                ui.add(
-                    egui::TextEdit::singleline(&mut cfg.ws_path)
-                        .hint_text("/ (optional)")
-                        .desired_width(130.0),
-                );
-            });
-        }
-
         ui.horizontal(|ui| {
             ui.label("Sample Rate");
-            egui::ComboBox::from_id_salt("net_sr_combo")
+            egui::ComboBox::from_id_salt("ws_sr_combo")
                 .selected_text(format!("{:.3} MS/s", cfg.sample_rate_hz as f64 / 1e6))
                 .show_ui(ui, |ui| {
-                    for &(sr, lbl) in &[
-                        (250_000, "0.25 MS/s"),
-                        (500_000, "0.50 MS/s"),
-                        (1_000_000, "1.00 MS/s"),
-                        (1_536_000, "1.536 MS/s"),
-                        (2_000_000, "2.00 MS/s"),
-                        (2_400_000, "2.40 MS/s"),
-                        (3_000_000, "3.00 MS/s"),
-                        (6_000_000, "6.00 MS/s"),
-                        (10_000_000, "10.00 MS/s"),
-                    ] {
+                    for &(sr, lbl) in WS_SAMPLE_RATES {
                         ui.selectable_value(&mut cfg.sample_rate_hz, sr, lbl);
                     }
                 });
         });
-    });
 
-    match cfg.kind {
-        SourceKind::RtlTcpNet => {
-            show_rtl_gain_controls(ui, cfg, actions);
-        }
-        SourceKind::SpyServerNet => {
-            ui.horizontal(|ui| {
-                ui.label("Gain Stage");
-                if ui
-                    .add(egui::Slider::new(&mut cfg.spyserver_gain, 0..=21))
-                    .changed()
-                {
-                    actions.source_gain_changed = true;
-                }
-            });
-        }
-        SourceKind::PlutoIiodNet => {
-            show_pluto_gain_controls(ui, cfg, actions);
-        }
-        SourceKind::SoapyRemoteNet => {
-            ui.add_enabled_ui(!is_running, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Driver Args");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut cfg.soapy_driver_args)
-                            .hint_text("driver=rtlsdr"),
-                    );
-                });
-            });
-            ui.horizontal(|ui| {
-                if ui.checkbox(&mut cfg.soapy_agc, "Hardware AGC").changed() {
-                    actions.source_gain_changed = true;
-                }
-            });
-            ui.add_enabled_ui(!cfg.soapy_agc, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Gain");
-                    if ui
-                        .add(egui::Slider::new(&mut cfg.soapy_gain_db, 0.0..=70.0).suffix(" dB"))
-                        .changed()
-                    {
-                        actions.source_gain_changed = true;
-                    }
-                });
-            });
-        }
-        _ => {}
-    }
+        ui.checkbox(&mut cfg.ws_json_control, "JSON Tune Commands")
+            .on_hover_text(
+                "Send {\"cmd\":\"open\"/\"tune\",\"freq\":...} JSON text frames over the WebSocket",
+            );
+    });
 }
 
 fn show_rtl_gain_controls(

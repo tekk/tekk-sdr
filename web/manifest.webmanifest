@@ -5,6 +5,7 @@
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
+  "orientation": "landscape",
   "display_override": ["window-controls-overlay", "standalone"],
   "background_color": "#131518",
   "theme_color": "#17191c",

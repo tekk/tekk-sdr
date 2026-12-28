@@ -443,75 +443,407 @@ async def handle_ws_tcp(request: web.Request) -> web.WebSocketResponse:
     return ws
 
 
-_REPEATER_CACHE: dict = {"ts": 0.0, "rows": []}
+_RF_CACHE: dict = {}
+
+ISO2_TO_ITU = {
+    "SK": "SVK", "CZ": "CZE", "AT": "AUT", "HU": "HNG", "PL": "POL", "UA": "UKR",
+    "DE": "D", "CH": "SUI", "FR": "F", "GB": "G", "IE": "IRL", "IT": "I",
+    "ES": "E", "PT": "POR", "NL": "HOL", "BE": "BEL", "LU": "LUX", "DK": "DNK",
+    "SE": "S", "NO": "NOR", "FI": "FIN", "SI": "SVN", "HR": "HRV", "RS": "SRB",
+    "RO": "ROU", "BG": "BUL", "GR": "GRC", "TR": "TUR", "US": "USA", "CA": "CAN",
+    "MX": "MEX", "BR": "B", "AU": "AUS", "NZ": "NZL",
+}
+ITU_NEIGHBORS = {
+    "SVK": ["AUT", "CZE", "HNG", "POL"],
+    "CZE": ["SVK", "AUT", "D", "POL"],
+    "AUT": ["SVK", "CZE", "HNG", "SVN", "I", "SUI", "D"],
+    "HNG": ["SVK", "AUT", "SVN", "HRV", "SRB", "ROU"],
+}
+ISO2_TO_RB_COUNTRY = {
+    "SK": "Slovakia", "CZ": "Czech Republic", "AT": "Austria", "HU": "Hungary",
+    "PL": "Poland", "DE": "Germany", "CH": "Switzerland", "FR": "France",
+    "GB": "United Kingdom", "IE": "Ireland", "IT": "Italy", "ES": "Spain",
+    "NL": "Netherlands", "BE": "Belgium", "SE": "Sweden", "NO": "Norway",
+    "FI": "Finland", "US": "United States", "CA": "Canada", "MX": "Mexico",
+    "AU": "Australia", "NZ": "New Zealand", "JP": "Japan",
+}
 
 
-def _load_hearham_repeaters() -> list:
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    dlat = math.radians(lat2 - lat1)
+    dlon = math.radians(lon2 - lon1)
+    a = (
+        math.sin(dlat / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
+    )
+    return 12742.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def _cached_get_text(url: str, ttl: float = 3600.0, headers: dict | None = None, timeout: float = 7.0) -> str | None:
     now = time.time()
-    if _REPEATER_CACHE["rows"] and (now - _REPEATER_CACHE["ts"]) < 3600:
-        return _REPEATER_CACHE["rows"]
+    hit = _RF_CACHE.get(url)
+    if hit and (now - hit[0]) < ttl:
+        return hit[1]
+    hdrs = {"User-Agent": "TekkSDR/0.2 (+https://sdr.om7tek.com)"}
+    if headers:
+        hdrs.update(headers)
     try:
-        req = urllib.request.Request(
-            "https://hearham.com/api/repeaters/v1",
-            headers={"User-Agent": "TekkSDR/0.1"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            rows = json.loads(resp.read().decode("utf-8", "ignore"))
-            if isinstance(rows, list):
-                _REPEATER_CACHE["rows"] = rows
-                _REPEATER_CACHE["ts"] = now
-                return rows
+        req = urllib.request.Request(url, headers=hdrs)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            txt = resp.read().decode("utf-8", "ignore")
+            _RF_CACHE[url] = (now, txt)
+            return txt
     except Exception as exc:
-        log.warning("[/api/repeaters] HearHam fetch warning: %s", exc)
-    return _REPEATER_CACHE["rows"]
+        log.warning("[rf-cache] %s warning: %s", url, exc)
+        return hit[1] if hit else None
+
+
+def _detect_server_geo() -> dict:
+    txt = _cached_get_text("https://get.geojs.io/v1/ip/geo.json", ttl=1800.0, timeout=4.0)
+    if txt:
+        try:
+            j = json.loads(txt)
+            return {
+                "city": str(j.get("city", "")).strip(),
+                "region": str(j.get("region", "")).strip(),
+                "countryCode": str(j.get("country_code", "SK")).strip().upper(),
+                "continentCode": str(j.get("continent_code", "EU")).strip().upper(),
+                "latitude": float(j.get("latitude", 48.7386)),
+                "longitude": float(j.get("longitude", 19.1477)),
+            }
+        except Exception:
+            pass
+    return {
+        "city": "Banská Bystrica",
+        "region": "",
+        "countryCode": "SK",
+        "continentCode": "EU",
+        "latitude": 48.7386,
+        "longitude": 19.1477,
+    }
+
+
+def _fetch_verified_fm(lat: float, lon: float, cc: str) -> list[dict]:
+    primary_itu = ISO2_TO_ITU.get(cc)
+    if not primary_itu:
+        return []
+    itus = [primary_itu] + ITU_NEIGHBORS.get(primary_itu, [])[:3]
+    candidates = []
+    for itu in itus:
+        txt = _cached_get_text(f"https://maps.fmdx.org/api/?itu={itu}", ttl=86400.0, timeout=8.0)
+        if not txt:
+            continue
+        try:
+            data = json.loads(txt)
+        except Exception:
+            continue
+        for loc in (data.get("locations") or {}).values():
+            try:
+                slat = float(loc.get("lat"))
+                slon = float(loc.get("lon"))
+            except Exception:
+                continue
+            dist = _haversine_km(lat, lon, slat, slon)
+            if dist > 75.0:
+                continue
+            site_name = str(loc.get("name", "")).strip()
+            for st in loc.get("stations") or []:
+                st_name = str(st.get("station", "")).strip()
+                try:
+                    freq = float(st.get("freq"))
+                except Exception:
+                    continue
+                if not st_name or freq < 65.0 or freq > 108.0:
+                    continue
+                erp = max(0.0, float(st.get("erp") or 0.0))
+                max_range = 75.0 if erp >= 10.0 else (50.0 if erp >= 1.0 else 28.0)
+                if dist > max_range:
+                    continue
+                score = max(erp, 0.05) / (max(dist, 1.2) ** 1.55)
+                candidates.append(
+                    {
+                        "name": f"{st_name} ({site_name})" if site_name else st_name,
+                        "station": st_name,
+                        "site": site_name,
+                        "frequencyMhz": round(freq, 3),
+                        "erpKw": round(erp, 2),
+                        "pi": str(st.get("pi") or "").strip().upper(),
+                        "distanceKm": round(dist, 1),
+                        "source": "FMLIST/FMDX",
+                        "_score": score,
+                    }
+                )
+    candidates.sort(key=lambda x: -x["_score"])
+    picked = []
+    for c in candidates:
+        if not any(abs(p["frequencyMhz"] - c["frequencyMhz"]) < 0.04 for p in picked):
+            item = {k: v for k, v in c.items() if k != "_score"}
+            picked.append(item)
+            if len(picked) >= 28:
+                break
+    picked.sort(key=lambda x: x["frequencyMhz"])
+    return picked
+
+
+def _fetch_verified_repeaters(lat: float, lon: float, cc: str) -> tuple[list[dict], bool]:
+    import re as _re
+    import urllib.parse as _up
+
+    combined = []
+    rb_active = False
+
+    # 1. Official RepeaterBook API (if REPEATERBOOK_API_TOKEN env var is set)
+    rb_token = os.environ.get("REPEATERBOOK_API_TOKEN", "").strip()
+    rb_country = ISO2_TO_RB_COUNTRY.get(cc)
+    if rb_token and rb_country:
+        is_na = cc in ("US", "CA", "MX")
+        ep = "export.php" if is_na else "exportROW.php"
+        rb_ua = os.environ.get("REPEATERBOOK_USER_AGENT", "TekkSDR (https://sdr.om7tek.com)").strip()
+        txt = _cached_get_text(
+            f"https://www.repeaterbook.com/api/{ep}?country={_up.quote(rb_country)}",
+            ttl=21600.0,
+            headers={"X-RB-App-Token": rb_token, "User-Agent": rb_ua, "Accept": "application/json"},
+        )
+        if txt:
+            try:
+                for r in json.loads(txt).get("results") or []:
+                    status = str(r.get("Operational Status", "On-Air"))
+                    if status and "on-air" not in status.lower():
+                        continue
+                    rlat = float(r["Lat"])
+                    rlon = float(r["Long"])
+                    fhz = round(float(r["Frequency"]) * 1_000_000)
+                    dist = _haversine_km(lat, lon, rlat, rlon)
+                    if 28_000_000 <= fhz <= 1_300_000_000 and dist <= 120.0:
+                        modes = [m for k, m in (("FM Analog", "FM"), ("DMR", "DMR"), ("YSF", "C4FM"), ("D-Star", "D-STAR")) if r.get(k) == "Yes"]
+                        combined.append(
+                            {
+                                "callsign": str(r.get("Callsign", "")).strip(),
+                                "city": str(r.get("Nearest City") or r.get("Landmark") or "").strip(),
+                                "mode": "/".join(modes) or "FM",
+                                "frequencyHz": fhz,
+                                "distanceKm": round(dist, 1),
+                                "source": "RepeaterBook",
+                            }
+                        )
+                        rb_active = True
+            except Exception as exc:
+                log.warning("[RepeaterBook] parse warning: %s", exc)
+
+    # 2. Official SZR hamradio.sk repeaters for Slovakia & border regions
+    if cc == "SK" or (47.3 <= lat <= 49.9 and 16.3 <= lon <= 22.9):
+        html = _cached_get_text("https://hamradio.sk/prevadzka/om-prevadzace/", ttl=43200.0)
+        if html:
+            m = _re.search(r'<script[^>]*class="szr-map-data"[^>]*>(.*?)</script>', html, _re.S | _re.I)
+            if m:
+                try:
+                    for item in json.loads(m.group(1)):
+                        fdesc = str(item.get("freq", ""))
+                        if "plánovan" in fdesc.lower():
+                            continue
+                        fm = _re.search(r"(\d{2,4}\.\d{2,4})", fdesc)
+                        if not fm:
+                            continue
+                        fhz = round(float(fm.group(1)) * 1_000_000)
+                        dist = _haversine_km(lat, lon, float(item["lat"]), float(item["lon"]))
+                        if fhz >= 28_000_000 and dist <= 125.0:
+                            mode = "FM/DV" if ("FM" in fdesc and "DV" in fdesc) else ("DV" if "DV" in fdesc else "FM")
+                            combined.append(
+                                {
+                                    "callsign": str(item.get("call", "")).strip(),
+                                    "city": str(item.get("qth", "")).strip(),
+                                    "mode": mode,
+                                    "frequencyHz": fhz,
+                                    "distanceKm": round(dist, 1),
+                                    "source": "SZR hamradio.sk",
+                                }
+                            )
+                except Exception:
+                    pass
+
+    # 3. HearHam global fallback
+    hh_txt = _cached_get_text("https://hearham.com/api/repeaters/v1", ttl=3600.0)
+    if hh_txt:
+        try:
+            for r in json.loads(hh_txt):
+                if r.get("operational") is not None and int(r.get("operational", 1)) == 0:
+                    continue
+                fhz = int(round(float(r.get("frequency", 0))))
+                if not (28_000_000 <= fhz <= 1_300_000_000):
+                    continue
+                dist = _haversine_km(lat, lon, float(r["latitude"]), float(r["longitude"]))
+                if dist <= 120.0:
+                    combined.append(
+                        {
+                            "callsign": str(r.get("callsign", "")).strip(),
+                            "city": str(r.get("city", "")).strip(),
+                            "mode": str(r.get("mode", "FM")).strip() or "FM",
+                            "frequencyHz": fhz,
+                            "distanceKm": round(dist, 1),
+                            "source": "HearHam",
+                        }
+                    )
+        except Exception:
+            pass
+
+    rank = {"RepeaterBook": 0, "SZR hamradio.sk": 1, "HearHam": 2}
+    combined.sort(key=lambda x: (round(x["distanceKm"] / 3.0), rank.get(x["source"], 3), x["distanceKm"]))
+    seen_freq = set()
+    seen_call = set()
+    unique = []
+    for item in combined:
+        if not item["callsign"]:
+            continue
+        fb = round(item["frequencyHz"] / 2500)
+        cb = f"{item['callsign'].upper()}_{round(item['frequencyHz'] / 10_000_000)}"
+        if fb not in seen_freq and cb not in seen_call:
+            seen_freq.add(fb)
+            seen_call.add(cb)
+            unique.append(item)
+            if len(unique) >= 18:
+                break
+    unique.sort(key=lambda x: x["distanceKm"])
+    return unique, rb_active
+
+
+def _fetch_verified_airports(lat: float, lon: float) -> list[dict]:
+    import csv as _csv
+    import io as _io
+    import urllib.parse as _up
+
+    q = f'[out:json][timeout:5];nwr["aeroway"="aerodrome"]["icao"](around:125000,{lat:.3f},{lon:.3f});out tags center 45;'
+    ov_txt = _cached_get_text(
+        f"https://overpass-api.de/api/interpreter?data={_up.quote(q)}",
+        ttl=43200.0,
+        headers={"Accept": "application/json"},
+    )
+    csv_txt = _cached_get_text(
+        "https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv",
+        ttl=86400.0,
+    )
+    if not ov_txt or not csv_txt:
+        return []
+    try:
+        elements = json.loads(ov_txt).get("elements") or []
+    except Exception:
+        return []
+
+    aerodromes = []
+    seen = set()
+    for el in elements:
+        tags = el.get("tags") or {}
+        icao = str(tags.get("icao", "")).strip().upper()
+        elat = el.get("lat") if el.get("lat") is not None else (el.get("center") or {}).get("lat")
+        elon = el.get("lon") if el.get("lon") is not None else (el.get("center") or {}).get("lon")
+        if len(icao) == 4 and icao.isalnum() and icao not in seen and elat is not None and elon is not None:
+            seen.add(icao)
+            aerodromes.append(
+                {
+                    "icao": icao,
+                    "name": str(tags.get("name:en") or tags.get("name") or icao).strip(),
+                    "dist": round(_haversine_km(lat, lon, float(elat), float(elon)), 1),
+                }
+            )
+    aerodromes.sort(key=lambda x: x["dist"])
+    top_map = {a["icao"]: a for a in aerodromes[:10]}
+    if not top_map:
+        return []
+
+    wanted = {"TWR", "APP", "DEP", "ATIS", "INFO", "AFIS", "CTAF", "GND", "RAD", "CNTR", "FSS"}
+    out = []
+    reader = _csv.reader(_io.StringIO(csv_txt))
+    next(reader, None)
+    for cols in reader:
+        if len(cols) < 6:
+            continue
+        ident = cols[2].strip()
+        meta = top_map.get(ident)
+        if not meta:
+            continue
+        ftype = cols[3].strip().upper()
+        try:
+            mhz = float(cols[5])
+        except ValueError:
+            continue
+        if ftype in wanted and 118.0 <= mhz <= 137.0:
+            out.append(
+                {
+                    "icao": ident,
+                    "airportName": meta["name"],
+                    "freqType": ftype,
+                    "description": cols[4].strip(),
+                    "frequencyMhz": round(mhz, 3),
+                    "distanceKm": meta["dist"],
+                    "source": "OurAirports",
+                }
+            )
+    rank = {"TWR": 0, "INFO": 1, "AFIS": 1, "CTAF": 1, "APP": 2, "RAD": 3, "ATIS": 4, "GND": 5}
+    out.sort(key=lambda x: (x["distanceKm"], rank.get(x["freqType"], 9)))
+    return out[:16]
+
+
+def _build_rf_context_sync(q_lat: str | None, q_lon: str | None, q_cc: str | None, q_city: str | None) -> dict:
+    geo = _detect_server_geo()
+    try:
+        lat = float(q_lat) if q_lat else geo["latitude"]
+        lon = float(q_lon) if q_lon else geo["longitude"]
+    except ValueError:
+        lat, lon = geo["latitude"], geo["longitude"]
+    cc = (q_cc or geo["countryCode"] or "SK").strip().upper()
+    city = (q_city if q_city is not None else geo["city"]).strip()
+
+    fm_stations = _fetch_verified_fm(lat, lon, cc)
+    repeaters, rb_active = _fetch_verified_repeaters(lat, lon, cc)
+    airports = _fetch_verified_airports(lat, lon)
+
+    sources = []
+    if fm_stations:
+        sources.append("FMLIST/FMDX")
+    if rb_active:
+        sources.append("RepeaterBook")
+    if any(r["source"] == "SZR hamradio.sk" for r in repeaters):
+        sources.append("SZR hamradio.sk")
+    elif any(r["source"] == "HearHam" for r in repeaters):
+        sources.append("HearHam")
+    if airports:
+        sources.append("OurAirports")
+    sources.append("ITU/CEPT")
+
+    return {
+        "city": city,
+        "region": geo.get("region", ""),
+        "countryCode": cc,
+        "continentCode": geo.get("continentCode", "EU"),
+        "latitude": lat,
+        "longitude": lon,
+        "fmStations": fm_stations,
+        "nearbyRepeaters": repeaters,
+        "nearbyAirports": airports,
+        "verifiedSources": sources,
+        "repeaterbookConfigured": bool(os.environ.get("REPEATERBOOK_API_TOKEN", "").strip()),
+    }
+
+
+async def handle_api_rf_context(request: web.Request) -> web.Response:
+    payload = await asyncio.to_thread(
+        _build_rf_context_sync,
+        request.query.get("lat"),
+        request.query.get("lon"),
+        request.query.get("cc"),
+        request.query.get("city"),
+    )
+    return web.json_response(payload)
 
 
 async def handle_api_repeaters(request: web.Request) -> web.Response:
     try:
-        lat = float(request.query.get("lat", "0"))
-        lon = float(request.query.get("lon", "0"))
+        lat = float(request.query.get("lat", "48.7386"))
+        lon = float(request.query.get("lon", "19.1477"))
     except ValueError:
         return web.json_response([])
-
-    rows = await asyncio.to_thread(_load_hearham_repeaters)
-    matches = []
-    for r in rows:
-        try:
-            rlat = float(r.get("latitude", 0))
-            rlon = float(r.get("longitude", 0))
-            freq = int(r.get("frequency", 0))
-            if freq < 28_000_000 or freq > 1_300_000_000:
-                continue
-            dlat = math.radians(rlat - lat)
-            dlon = math.radians(rlon - lon)
-            a = (
-                math.sin(dlat / 2) ** 2
-                + math.cos(math.radians(lat)) * math.cos(math.radians(rlat)) * math.sin(dlon / 2) ** 2
-            )
-            dist_km = 12742.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
-            if dist_km <= 125.0:
-                matches.append(
-                    {
-                        "callsign": str(r.get("callsign", "")).strip(),
-                        "city": str(r.get("city", "")).strip(),
-                        "mode": str(r.get("mode", "FM")).strip() or "FM",
-                        "frequencyHz": freq,
-                        "distanceKm": round(dist_km, 1),
-                    }
-                )
-        except Exception:
-            continue
-
-    matches.sort(key=lambda x: x["distanceKm"])
-    seen_freq = set()
-    unique = []
-    for m in matches:
-        if m["frequencyHz"] not in seen_freq and m["callsign"]:
-            seen_freq.add(m["frequencyHz"])
-            unique.append(m)
-            if len(unique) >= 16:
-                break
-    return web.json_response(unique)
+    cc = str(request.query.get("cc", "SK")).strip().upper()
+    repeaters, _ = await asyncio.to_thread(_fetch_verified_repeaters, lat, lon, cc)
+    return web.json_response(repeaters)
 
 
 async def handle_static(request: web.Request) -> web.StreamResponse:
@@ -530,21 +862,56 @@ async def handle_static(request: web.Request) -> web.StreamResponse:
     return resp
 
 
+@web.middleware
+async def lna_cors_middleware(request: web.Request, handler):
+    """Enables cross-origin access from hosted HTTPS TekkSDR (https://sdr.om7tek.com)
+    under Chrome's Local Network Access (local-network / loopback-network) and PNA."""
+    origin = request.headers.get("Origin", "*")
+    cors_headers = {
+        "Access-Control-Allow-Origin": origin if origin else "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "*",
+        "Access-Control-Allow-Private-Network": "true",
+        "Vary": "Origin",
+    }
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=cors_headers)
+    resp = await handler(request)
+    if not resp.prepared:
+        for k, v in cors_headers.items():
+            if k not in resp.headers:
+                resp.headers[k] = v
+    return resp
+
+
+async def handle_api_health(_request: web.Request) -> web.Response:
+    return web.json_response(
+        {
+            "ok": True,
+            "service": "tekksdr-local-gateway",
+            "endpoints": ["/ws/usrp", "/ws/tcp", "/ws/rtlsdr"],
+        }
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="TekkSDR WebAssembly + USRP/Network Server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18420)
     args = parser.parse_args()
 
-    app = web.Application()
+    app = web.Application(middlewares=[lna_cors_middleware])
+    app.router.add_get("/api/health", handle_api_health)
+    app.router.add_get("/api/rf-context", handle_api_rf_context)
+    app.router.add_get("/demo/api/rf-context", handle_api_rf_context)
     app.router.add_get("/api/repeaters", handle_api_repeaters)
+    app.router.add_get("/demo/api/repeaters", handle_api_repeaters)
     app.router.add_get("/ws/usrp", handle_ws_usrp)
     app.router.add_get("/ws/rtlsdr", handle_ws_rtlsdr)
     app.router.add_get("/ws/tcp", handle_ws_tcp)
     app.router.add_get("/", handle_static)
     app.router.add_get("/{path:.*}", handle_static)
 
-    threading.Thread(target=_load_hearham_repeaters, daemon=True).start()
     log.info("Starting TekkSDR server on http://%s:%d (serving %s)", args.host, args.port, WEB_ROOT)
     web.run_app(app, host=args.host, port=args.port, print=None)
 

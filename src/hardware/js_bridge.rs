@@ -1,5 +1,5 @@
-//! Browser capability bindings for WebAudio (AudioWorklet), WebUSB, WebSocket,
-//! Chromium Direct Sockets (`TCPSocket` for Isolated Web Apps), and WAV file downloads.
+//! Browser capability bindings for WebAudio (AudioWorklet), WebUSB,
+//! Chrome Local Network Access + WebSocket IQ streaming, and WAV file downloads.
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_imp {
@@ -419,36 +419,321 @@ export async function js_webusb_disconnect(devId) {
     console.info('[TekkSDR WebUSB] Disconnected USB device id=' + devId);
 }
 
-// ---------------- Network (Direct Sockets TCPSocket + WebSocket + Local Gateway) ----------------
+// ---------------- Network (Chrome Local Network Access + Browser WebSocket IQ) ----------------
 
-export function js_direct_sockets_supported() {
-    return typeof globalThis.TCPSocket === 'function';
+function parseHostAndPort(rawInput, defaultPort = 0) {
+    let s = String(rawInput || '').trim();
+    for (const pfx of ['ws://', 'wss://', 'http://', 'https://']) {
+        if (s.toLowerCase().startsWith(pfx)) {
+            s = s.slice(pfx.length);
+            break;
+        }
+    }
+    const slashIdx = s.indexOf('/');
+    if (slashIdx >= 0) s = s.slice(0, slashIdx);
+
+    if (s.startsWith('[')) {
+        const closeIdx = s.indexOf(']');
+        if (closeIdx > 0) {
+            const host = s.slice(1, closeIdx).trim();
+            const rest = s.slice(closeIdx + 1).trim();
+            if (rest.startsWith(':')) {
+                const p = parseInt(rest.slice(1), 10);
+                if (Number.isFinite(p) && p > 0 && p <= 65535) {
+                    return { host, port: p, explicitPort: true };
+                }
+            }
+            return { host, port: defaultPort, explicitPort: false };
+        }
+    }
+
+    const firstColon = s.indexOf(':');
+    const lastColon = s.lastIndexOf(':');
+    if (firstColon > 0 && firstColon === lastColon) {
+        const host = s.slice(0, firstColon).trim();
+        const p = parseInt(s.slice(firstColon + 1), 10);
+        if (Number.isFinite(p) && p > 0 && p <= 65535) {
+            return { host, port: p, explicitPort: true };
+        }
+    }
+    return { host: s, port: defaultPort, explicitPort: false };
 }
 
-export function js_is_loopback_host() {
-    if (typeof location === 'undefined') return false;
-    const h = location.hostname || '';
-    return h === '127.0.0.1' || h === 'localhost' || h === '[::1]';
+function formatHostForUrl(host) {
+    const clean = String(host || '').trim().replace(/^\[|\]$/g, '');
+    return clean.includes(':') ? `[${clean}]` : clean;
 }
 
-function openWebSocketPromise(wsUrl, id, onChunk, onClose) {
+function classifyAddressSpace(rawInput) {
+    const host = parseHostAndPort(rawInput, 0).host.toLowerCase().replace(/\.$/, '');
+    if (!host || host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0:0:0:0:0:0:0:1') {
+        return 'loopback';
+    }
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+        const a = Number(ipv4[1]);
+        const b = Number(ipv4[2]);
+        const c = Number(ipv4[3]);
+        const d = Number(ipv4[4]);
+        if (a <= 255 && b <= 255 && c <= 255 && d <= 255) {
+            if (a === 127) return 'loopback';
+            if (a === 10) return 'local';
+            if (a === 192 && b === 168) return 'local';
+            if (a === 172 && b >= 16 && b <= 31) return 'local';
+            if (a === 169 && b === 254) return 'local';
+            if (a === 100 && b >= 64 && b <= 127) return 'local';
+            return 'public';
+        }
+    }
+    if (host.includes(':')) {
+        if (/^(?:f[cd][0-9a-f]{0,2}|fe[89ab][0-9a-f]?):/i.test(host)) {
+            return 'local';
+        }
+        return 'public';
+    }
+    if (
+        !host.includes('.') ||
+        host.endsWith('.local') ||
+        host.endsWith('.lan') ||
+        host.endsWith('.home') ||
+        host.endsWith('.home.arpa') ||
+        host.endsWith('.internal') ||
+        host.endsWith('.intranet')
+    ) {
+        return 'local';
+    }
+    return 'public';
+}
+
+function isPreResolvedLocalToken(rawInput) {
+    const host = parseHostAndPort(rawInput, 0).host.toLowerCase().replace(/\.$/, '');
+    if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+        return true;
+    }
+    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':')) {
+        return true;
+    }
+    return false;
+}
+
+async function querySinglePermission(name) {
+    if (typeof navigator === 'undefined' || !navigator.permissions || typeof navigator.permissions.query !== 'function') {
+        return null;
+    }
+    try {
+        return await navigator.permissions.query({ name });
+    } catch (_) {
+        return null;
+    }
+}
+
+async function queryLnaPermissionObject(space) {
+    if (space === 'loopback') {
+        return (
+            (await querySinglePermission('loopback-network')) ||
+            (await querySinglePermission('local-network-access')) ||
+            (await querySinglePermission('local-network'))
+        );
+    }
+    return (
+        (await querySinglePermission('local-network')) ||
+        (await querySinglePermission('local-network-access'))
+    );
+}
+
+export async function js_lna_query_permissions() {
+    const originHost = typeof location !== 'undefined' ? (location.hostname || '') : '';
+    const originSpace = classifyAddressSpace(originHost);
+    if (originSpace === 'loopback') {
+        return JSON.stringify({
+            originSpace,
+            localNetwork: 'not_required',
+            loopbackNetwork: 'not_required',
+        });
+    }
+    const [localObj, loopObj] = await Promise.all([
+        queryLnaPermissionObject('local'),
+        queryLnaPermissionObject('loopback'),
+    ]);
+    return JSON.stringify({
+        originSpace,
+        localNetwork: localObj ? localObj.state : 'unknown',
+        loopbackNetwork: loopObj ? loopObj.state : 'unknown',
+    });
+}
+
+async function ensureLocalNetworkPermission(rawTarget, portHint = 80) {
+    const originHost = typeof location !== 'undefined' ? (location.hostname || '') : '';
+    const originSpace = classifyAddressSpace(originHost);
+    const parsed = parseHostAndPort(rawTarget, portHint || 80);
+    const targetSpace = classifyAddressSpace(parsed.host);
+
+    if (
+        targetSpace === 'public' ||
+        originSpace === 'loopback' ||
+        (originSpace === 'local' && targetSpace === 'local')
+    ) {
+        return 'not_required';
+    }
+
+    const permLabel = targetSpace === 'loopback' ? 'Local network / Apps on device' : 'Local network';
+    const permObj = await queryLnaPermissionObject(targetSpace);
+    if (permObj && permObj.state === 'granted') {
+        return 'granted';
+    }
+    if (permObj && permObj.state === 'denied') {
+        throw new Error(
+            `Chrome blocked Local Network Access for ${originHost || 'this site'}. ` +
+            `Click the site settings icon in Chrome's address bar and set "${permLabel}" to Allow.`
+        );
+    }
+
+    // Trigger Chrome's native "wants to look for and connect to any device on your local network"
+    // popup using fetch() with explicit `targetAddressSpace` before opening the WebSocket stream.
+    const probePort = parsed.port > 0 && parsed.port <= 65535 ? parsed.port : 80;
+    const probeUrl = `http://${formatHostForUrl(parsed.host)}:${probePort}/`;
+    console.info(`[TekkSDR LNA] Requesting Chrome ${targetSpace} network permission via ${probeUrl}`);
+
+    const ctrl = new AbortController();
+    let pollTimer = null;
+    let maxTimer = null;
+
+    try {
+        const fetchTask = fetch(probeUrl, {
+            method: 'GET',
+            mode: 'no-cors',
+            cache: 'no-store',
+            credentials: 'omit',
+            targetAddressSpace: targetSpace,
+            signal: ctrl.signal,
+        })
+            .then(() => 'settled')
+            .catch(() => 'settled');
+
+        const tasks = [fetchTask];
+
+        if (permObj) {
+            const watchPerm = new Promise((resolve) => {
+                const check = () => {
+                    if (permObj.state !== 'prompt') {
+                        resolve(permObj.state);
+                    }
+                };
+                try {
+                    permObj.addEventListener('change', check, { once: true });
+                } catch (_) {
+                    permObj.onchange = check;
+                }
+                pollTimer = setInterval(check, 200);
+            });
+            tasks.push(watchPerm);
+            tasks.push(
+                new Promise((resolve) => {
+                    maxTimer = setTimeout(() => resolve('timeout'), 60000);
+                })
+            );
+        } else {
+            tasks.push(
+                new Promise((resolve) => {
+                    maxTimer = setTimeout(() => resolve('timeout'), 3500);
+                })
+            );
+        }
+
+        await Promise.race(tasks);
+        try { ctrl.abort(); } catch (_) {}
+
+        await new Promise((r) => setTimeout(r, 80));
+        const afterObj = (await queryLnaPermissionObject(targetSpace)) || permObj;
+        if (afterObj && afterObj.state === 'denied') {
+            throw new Error(
+                `Local Network Access was denied in Chrome's permission prompt. ` +
+                `Click the site settings icon in Chrome's address bar and set "${permLabel}" to Allow.`
+            );
+        }
+        return afterObj ? afterObj.state : 'unknown';
+    } finally {
+        if (pollTimer) clearInterval(pollTimer);
+        if (maxTimer) clearTimeout(maxTimer);
+        try { ctrl.abort(); } catch (_) {}
+    }
+}
+
+export async function js_lna_request_access(rawUrl, portHint) {
+    const cleanTarget = String(rawUrl || '').trim();
+    if (cleanTarget) {
+        await ensureLocalNetworkPermission(cleanTarget, portHint || 80);
+    }
+    return await js_lna_query_permissions();
+}
+
+function normalizeBrowserWsUrl(rawInput) {
+    const clean = String(rawInput || '').trim();
+    if (!clean) {
+        throw new Error('Enter a WebSocket URL (e.g. ws://192.168.1.50:8080/iq).');
+    }
+    if (clean.startsWith('ws://') || clean.startsWith('wss://')) {
+        return clean;
+    }
+    if (clean.startsWith('http://')) {
+        return 'ws://' + clean.slice('http://'.length);
+    }
+    if (clean.startsWith('https://')) {
+        return 'wss://' + clean.slice('https://'.length);
+    }
+    const space = classifyAddressSpace(clean);
+    const scheme = (space === 'local' || space === 'loopback')
+        ? 'ws'
+        : (typeof location !== 'undefined' && location.protocol === 'https:' ? 'wss' : 'ws');
+    return `${scheme}://${clean}`;
+}
+
+function openWebSocketPromise(wsUrl, id, onChunk, onClose, targetSpace = 'public', timeoutMs = 8000) {
     return new Promise((resolve, reject) => {
         let settled = false;
         let ws;
         try {
-            ws = new WebSocket(wsUrl);
+            if (
+                (targetSpace === 'local' || targetSpace === 'loopback') &&
+                wsUrl.startsWith('ws://') &&
+                !isPreResolvedLocalToken(wsUrl)
+            ) {
+                try {
+                    ws = new WebSocket(wsUrl, { targetAddressSpace: targetSpace });
+                } catch (_) {
+                    ws = new WebSocket(wsUrl);
+                }
+            } else {
+                ws = new WebSocket(wsUrl);
+            }
         } catch (e) {
             reject(new Error(`Invalid WebSocket URL (${wsUrl}): ${e.message || e}`));
             return;
         }
         ws.binaryType = 'arraybuffer';
-        const entry = { kind: 'ws', ws, closed: false };
+        const entry = { ws, closed: false };
         netConns.set(id, entry);
 
+        const timer = timeoutMs > 0
+            ? setTimeout(() => {
+                if (!settled) {
+                    settled = true;
+                    entry.closed = true;
+                    netConns.delete(id);
+                    try { ws.close(); } catch (_) {}
+                    reject(new Error(`Timed out connecting to ${wsUrl}`));
+                }
+            }, timeoutMs)
+            : null;
+
         ws.onopen = () => {
+            if (timer) clearTimeout(timer);
             settled = true;
-            console.info('[TekkSDR Net] Connected via WebSocket:', wsUrl);
-            resolve({ id, transport: `WebSocket (${wsUrl})` });
+            console.info('[TekkSDR WS] Connected via WebSocket:', wsUrl);
+            const label = targetSpace === 'local' || targetSpace === 'loopback'
+                ? `Local Network WS (${wsUrl})`
+                : `WebSocket (${wsUrl})`;
+            resolve({ id, transport: label });
         };
         ws.onmessage = (ev) => {
             if (entry.closed) return;
@@ -461,12 +746,14 @@ function openWebSocketPromise(wsUrl, id, onChunk, onClose) {
         };
         ws.onerror = () => {
             if (!settled) {
+                if (timer) clearTimeout(timer);
                 settled = true;
                 netConns.delete(id);
                 reject(new Error(`WebSocket connection to ${wsUrl} failed.`));
             }
         };
         ws.onclose = (ev) => {
+            if (timer) clearTimeout(timer);
             netConns.delete(id);
             if (!settled) {
                 settled = true;
@@ -478,113 +765,27 @@ function openWebSocketPromise(wsUrl, id, onChunk, onClose) {
     });
 }
 
-export async function js_net_connect(mode, host, port, path, onChunk, onClose) {
+export async function js_ws_connect(rawUrl, onChunk, onClose) {
     const id = nextNetId++;
-    const cleanHost = (host || '127.0.0.1').trim();
-    const locScheme = location.protocol === 'https:' ? 'wss' : 'ws';
+    const wsUrl = normalizeBrowserWsUrl(rawUrl);
+    const defaultPort = wsUrl.startsWith('wss://') ? 443 : 80;
+    const parsed = parseHostAndPort(wsUrl, defaultPort);
+    const targetSpace = classifyAddressSpace(parsed.host);
 
-    // Embedded webview fallback when host Electron `<webview>` auto-cancels WebUSB picker (<80ms)
-    if (mode === 'rtlsdr_ws') {
-        const wsUrl = `${locScheme}://${location.host}/ws/rtlsdr`;
-        const info = await openWebSocketPromise(wsUrl, id, onChunk, onClose);
-        info.transport = 'Local USB Bridge (/ws/rtlsdr)';
-        return JSON.stringify(info);
-    }
+    const permState = await ensureLocalNetworkPermission(parsed.host, parsed.port);
+    const timeoutMs = (permState === 'granted' || permState === 'not_required') ? 7000 : 45000;
 
-    // Dedicated USRP / UHD WebSocket stream endpoint (`/ws/usrp` on serving host or explicit ws:// URL)
-    if (mode === 'usrp_ws') {
-        let wsUrl;
-        if (cleanHost.startsWith('ws://') || cleanHost.startsWith('wss://')) {
-            wsUrl = cleanHost;
-        } else if (path && (path.startsWith('ws://') || path.startsWith('wss://'))) {
-            wsUrl = path;
-        } else {
-            wsUrl = `${locScheme}://${location.host}/ws/usrp`;
-        }
-        const info = await openWebSocketPromise(wsUrl, id, onChunk, onClose);
-        return JSON.stringify(info);
-    }
-
-    const tryDirectTcp = (mode === 'tcp') || (mode === 'auto' && js_direct_sockets_supported());
-    if (tryDirectTcp) {
-        try {
-            const sock = new globalThis.TCPSocket(cleanHost, port, { noDelay: true });
-            const opened = await sock.opened;
-            const reader = opened.readable.getReader();
-            const writer = opened.writable.getWriter();
-            const entry = { kind: 'tcp', sock, reader, writer, closed: false };
-            netConns.set(id, entry);
-
-            (async () => {
-                try {
-                    while (!entry.closed) {
-                        const { value, done } = await reader.read();
-                        if (done) break;
-                        if (value && value.byteLength > 0) {
-                            onChunk(value instanceof Uint8Array ? value : new Uint8Array(value));
-                        }
-                    }
-                } catch (e) {
-                    if (!entry.closed) onClose(String(e?.message || e));
-                    return;
-                }
-                if (!entry.closed) onClose('TCP connection closed by remote host');
-            })();
-
-            return JSON.stringify({ id, transport: 'Direct TCP (IWA)' });
-        } catch (err) {
-            if (mode === 'tcp') {
-                throw new Error(
-                    `Direct Sockets TCPSocket(${cleanHost}:${port}) failed: ${err.message || err}.`
-                );
-            }
-            console.info('[TekkSDR Net] Direct TCP unavailable, trying WebSocket:', err);
-        }
-    }
-
-    // Build direct WebSocket URL
-    let directWsUrl;
-    if (cleanHost.startsWith('ws://') || cleanHost.startsWith('wss://')) {
-        directWsUrl = cleanHost;
-    } else {
-        const scheme = (mode === 'wss' || (mode === 'auto' && location.protocol === 'https:' && cleanHost !== '127.0.0.1' && cleanHost !== 'localhost'))
-            ? 'wss'
-            : 'ws';
-        const suffix = path && path.startsWith('/') ? path : (path ? `/${path}` : '');
-        directWsUrl = `${scheme}://${cleanHost}:${port}${suffix}`;
-    }
-
-    try {
-        const info = await openWebSocketPromise(directWsUrl, id, onChunk, onClose);
-        return JSON.stringify(info);
-    } catch (directErr) {
-        // In `auto` mode, try the built-in `/ws/tcp` gateway on `location.host` if available
-        if (mode === 'auto' && location.host && !cleanHost.startsWith('ws')) {
-            const gwUrl = `${locScheme}://${location.host}/ws/tcp?host=${encodeURIComponent(cleanHost)}&port=${port}`;
-            try {
-                const gwInfo = await openWebSocketPromise(gwUrl, id, onChunk, onClose);
-                gwInfo.transport = `WS Gateway (${cleanHost}:${port})`;
-                return JSON.stringify(gwInfo);
-            } catch (_) {}
-        }
-        throw new Error(
-            `WebSocket connection to ${directWsUrl} failed. Ensure your SDR server is online and reachable.`
-        );
-    }
+    const info = await openWebSocketPromise(wsUrl, id, onChunk, onClose, targetSpace, timeoutMs);
+    return JSON.stringify(info);
 }
 
-export async function js_net_send(connId, bytes) {
+export async function js_ws_send_text(connId, text) {
     const entry = netConns.get(connId);
-    if (!entry || entry.closed) throw new Error('Network connection is closed');
-    const copy = new Uint8Array(bytes);
-    if (entry.kind === 'tcp') {
-        await entry.writer.write(copy);
-    } else if (entry.kind === 'ws') {
-        if (entry.ws.readyState === WebSocket.OPEN) {
-            entry.ws.send(copy);
-        } else {
-            throw new Error('WebSocket is not open');
-        }
+    if (!entry || entry.closed) throw new Error('WebSocket connection is closed');
+    if (entry.ws.readyState === WebSocket.OPEN) {
+        entry.ws.send(text);
+    } else {
+        throw new Error('WebSocket is not open');
     }
 }
 
@@ -593,13 +794,7 @@ export function js_net_close(connId) {
     if (!entry) return;
     entry.closed = true;
     netConns.delete(connId);
-    if (entry.kind === 'tcp') {
-        try { entry.reader.cancel().catch(() => {}); } catch (_) {}
-        try { entry.writer.close().catch(() => {}); } catch (_) {}
-        try { entry.sock.close().catch(() => {}); } catch (_) {}
-    } else if (entry.kind === 'ws') {
-        try { entry.ws.close(); } catch (_) {}
-    }
+    try { entry.ws.close(); } catch (_) {}
 }
 
 // ---------------- Utilities ----------------
@@ -643,9 +838,7 @@ const TZ_FALLBACKS = {
     'Australia/Sydney': { city: 'Sydney', countryCode: 'AU', continentCode: 'OC', latitude: -33.8688, longitude: 151.2093 },
 };
 
-let cachedAirportCsvText = null;
-
-async function fetchWithTimeout(url, opts = {}, timeoutMs = 4200) {
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 8000) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
@@ -655,237 +848,55 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 4200) {
     }
 }
 
-function haversineKmJs(lat1, lon1, lat2, lon2) {
-    const toRad = (d) => (d * Math.PI) / 180.0;
-    const dLat = toRad(lat2 - lat1);
-    const dLon = toRad(lon2 - lon1);
-    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-    return 12742.0 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+export async function js_request_landscape_fullscreen() {
+    try {
+        const el = document.documentElement;
+        if (!document.fullscreenElement && el.requestFullscreen) {
+            await el.requestFullscreen();
+        }
+        if (screen.orientation && typeof screen.orientation.lock === 'function') {
+            await screen.orientation.lock('landscape');
+        }
+        return true;
+    } catch (_) {
+        return false;
+    }
 }
 
-async function detectApproxGeo() {
-    // 1. geojs.io (CORS *, fast, UTF-8 city names)
+export async function js_fetch_local_rf_context() {
+    // Query the Cloudflare Pages Edge Worker / local server.py verified RF directory endpoint.
+    // Performs all FMLIST, RepeaterBook, SZR, and OurAirports lookups at the edge so mobile
+    // browsers never download multi-megabyte CSVs or get blocked by 3rd-party Geo-IP trackers.
     try {
-        const r = await fetchWithTimeout('https://get.geojs.io/v1/ip/geo.json', {}, 3500);
+        const r = await fetchWithTimeout('./api/rf-context', { headers: { 'Accept': 'application/json' } }, 9500);
         if (r.ok) {
-            const j = await r.json();
-            const lat = parseFloat(j.latitude);
-            const lon = parseFloat(j.longitude);
-            if (!Number.isNaN(lat) && !Number.isNaN(lon)) {
-                return {
-                    city: j.city || '',
-                    region: j.region || '',
-                    countryCode: j.country_code || '',
-                    continentCode: j.continent_code || '',
-                    latitude: lat,
-                    longitude: lon,
-                };
+            const payload = await r.json();
+            if (payload && typeof payload.latitude === 'number') {
+                console.info('[TekkSDR RF] Loaded verified RF frequencies:', payload);
+                return JSON.stringify(payload);
             }
         }
-    } catch (_) {}
-
-    // 2. ipwho.is (CORS *)
-    try {
-        const r = await fetchWithTimeout('https://ipwho.is/', {}, 3500);
-        if (r.ok) {
-            const j = await r.json();
-            if (j && j.success !== false && typeof j.latitude === 'number' && typeof j.longitude === 'number') {
-                return {
-                    city: j.city || '',
-                    region: j.region || '',
-                    countryCode: j.country_code || '',
-                    continentCode: j.continent_code || '',
-                    latitude: j.latitude,
-                    longitude: j.longitude,
-                };
-            }
-        }
-    } catch (_) {}
-
-    // 3. ipapi.co (CORS *)
-    try {
-        const r = await fetchWithTimeout('https://ipapi.co/json/', {}, 3500);
-        if (r.ok) {
-            const j = await r.json();
-            const lat = parseFloat(j.latitude);
-            const lon = parseFloat(j.longitude);
-            if (!Number.isNaN(lat) && !Number.isNaN(lon)) {
-                return {
-                    city: j.city || '',
-                    region: j.region || '',
-                    countryCode: j.country_code || '',
-                    continentCode: j.continent_code || '',
-                    latitude: lat,
-                    longitude: lon,
-                };
-            }
-        }
-    } catch (_) {}
-
-    // 4. Timezone offline fallback
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    if (TZ_FALLBACKS[tz]) {
-        return { region: '', ...TZ_FALLBACKS[tz] };
+    } catch (e) {
+        console.warn('[TekkSDR RF] Edge RF context unavailable, falling back to timezone ITU/CEPT allocations:', e);
     }
-    return {
-        city: 'Central Europe',
-        region: '',
+
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const base = TZ_FALLBACKS[tz] || {
+        city: '',
         countryCode: 'SK',
         continentCode: 'EU',
         latitude: 48.7386,
         longitude: 19.1477,
     };
-}
-
-async function fetchNearbyAirportsAndOsmFm(lat, lon) {
-    const airports = [];
-    const osmFm = [];
-    try {
-        const q = `[out:json][timeout:5];(nwr["aeroway"="aerodrome"]["icao"](around:130000,${lat.toFixed(4)},${lon.toFixed(4)});nwr["communication:radio"="fm"](around:80000,${lat.toFixed(4)},${lon.toFixed(4)});nwr["radio:fm"="yes"](around:80000,${lat.toFixed(4)},${lon.toFixed(4)}););out tags center 80;`;
-        const r = await fetchWithTimeout(
-            'https://overpass-api.de/api/interpreter',
-            {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: 'data=' + encodeURIComponent(q),
-            },
-            5000
-        );
-        if (!r.ok) return { airports, osmFm };
-        const data = await r.json();
-        const rawAerodromes = [];
-        for (const el of data.elements || []) {
-            const tags = el.tags || {};
-            const elLat = el.lat ?? el.center?.lat;
-            const elLon = el.lon ?? el.center?.lon;
-            if (tags.icao && typeof elLat === 'number' && typeof elLon === 'number') {
-                const icao = String(tags.icao).trim().toUpperCase();
-                if (/^[A-Z0-9]{4}$/.test(icao)) {
-                    rawAerodromes.push({
-                        icao,
-                        name: tags['name:en'] || tags.name || icao,
-                        dist: haversineKmJs(lat, lon, elLat, elLon),
-                    });
-                }
-            }
-            const rawFreq = tags['communication:frequency'] || tags['radio:frequency'] || tags.frequency;
-            if (rawFreq) {
-                const parts = String(rawFreq).split(/[;,/]/);
-                for (const part of parts) {
-                    const m = part.match(/\b(7[6-9]|8\d|9\d|10[0-8])(?:[.,](\d{1,3}))?\b/);
-                    if (m) {
-                        const mhz = parseFloat(m[1] + '.' + (m[2] || '0'));
-                        if (mhz >= 76.0 && mhz <= 108.0) {
-                            osmFm.push({
-                                name: tags['communication:radio:name'] || tags.operator || tags.name || `FM ${mhz.toFixed(1)}`,
-                                frequencyMhz: mhz,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        rawAerodromes.sort((a, b) => a.dist - b.dist);
-        const topAerodromes = [];
-        const seenIcao = new Set();
-        for (const a of rawAerodromes) {
-            if (!seenIcao.has(a.icao)) {
-                seenIcao.add(a.icao);
-                topAerodromes.push(a);
-                if (topAerodromes.length >= 8) break;
-            }
-        }
-        if (topAerodromes.length === 0) return { airports, osmFm: osmFm.slice(0, 20) };
-
-        if (!cachedAirportCsvText) {
-            const csvResp = await fetchWithTimeout(
-                'https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv',
-                {},
-                4800
-            );
-            if (csvResp.ok) {
-                cachedAirportCsvText = await csvResp.text();
-            }
-        }
-
-        if (cachedAirportCsvText) {
-            const byIcao = new Map(topAerodromes.map((a) => [a.icao, a]));
-            const wantedTypes = new Set([
-                'TWR', 'APP', 'DEP', 'ATIS', 'INFO', 'AFIS', 'CTAF',
-                'GND', 'CLD', 'UNIC', 'RAD', 'CNTR', 'FSS',
-            ]);
-            const lines = cachedAirportCsvText.split('\n');
-            for (let i = 1; i < lines.length; i++) {
-                const line = lines[i];
-                if (!line) continue;
-                const q1 = line.indexOf('"');
-                if (q1 < 0) continue;
-                const q2 = line.indexOf('"', q1 + 1);
-                if (q2 < 0) continue;
-                const ident = line.slice(q1 + 1, q2);
-                const meta = byIcao.get(ident);
-                if (!meta) continue;
-
-                const parts = line.match(/(".*?"|[^",\r]+)(?=\s*,|\s*$)/g);
-                if (!parts || parts.length < 6) continue;
-                const strip = (s) => s.replace(/^"|"$/g, '').trim();
-                const ftype = strip(parts[3]).toUpperCase();
-                const desc = strip(parts[4]);
-                const mhz = parseFloat(strip(parts[5]));
-                if (wantedTypes.has(ftype) && mhz >= 118.0 && mhz <= 137.0) {
-                    airports.push({
-                        icao: ident,
-                        airportName: meta.name,
-                        freqType: ftype,
-                        description: desc,
-                        frequencyMhz: mhz,
-                        distanceKm: meta.dist,
-                    });
-                }
-            }
-            const typeRank = {
-                TWR: 0, INFO: 1, AFIS: 1, CTAF: 1, APP: 2, DEP: 3,
-                RAD: 3, CNTR: 3, ATIS: 4, GND: 5, CLD: 6, UNIC: 7, FSS: 8,
-            };
-            airports.sort(
-                (a, b) =>
-                    a.distanceKm - b.distanceKm ||
-                    (typeRank[a.freqType] ?? 9) - (typeRank[b.freqType] ?? 9)
-            );
-        }
-    } catch (_) {}
-    return { airports: airports.slice(0, 16), osmFm: osmFm.slice(0, 20) };
-}
-
-async function fetchNearbyRepeaters(lat, lon) {
-    try {
-        const r = await fetchWithTimeout(`./api/repeaters?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`, {}, 6500);
-        if (r.ok) {
-            const j = await r.json();
-            if (Array.isArray(j)) return j;
-        }
-    } catch (_) {}
-    return [];
-}
-
-export async function js_fetch_local_rf_context() {
-    const geo = await detectApproxGeo();
-    const [apRes, repRes] = await Promise.allSettled([
-        fetchNearbyAirportsAndOsmFm(geo.latitude, geo.longitude),
-        fetchNearbyRepeaters(geo.latitude, geo.longitude),
-    ]);
-    const apData = apRes.status === 'fulfilled' ? apRes.value : { airports: [], osmFm: [] };
-    const repeaters = repRes.status === 'fulfilled' ? repRes.value : [];
-
-    const payload = {
-        ...geo,
-        nearbyAirports: apData.airports,
-        nearbyRepeaters: repeaters,
-        osmFmStations: apData.osmFm,
-    };
-    console.info('[TekkSDR Geo] Resolved visitor location & local frequencies:', payload);
-    return JSON.stringify(payload);
+    return JSON.stringify({
+        region: '',
+        ...base,
+        fmStations: [],
+        nearbyAirports: [],
+        nearbyRepeaters: [],
+        verifiedSources: ['ITU/CEPT'],
+        repeaterbookConfigured: false,
+    });
 }
 "#)]
     extern "C" {
@@ -896,7 +907,6 @@ export async function js_fetch_local_rf_context() {
         pub fn js_audio_push_interleaved(samples: &[f32]);
 
         pub fn js_webusb_supported() -> bool;
-        pub fn js_is_loopback_host() -> bool;
         #[wasm_bindgen(catch)]
         pub async fn js_webusb_list_paired() -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch)]
@@ -954,24 +964,29 @@ export async function js_fetch_local_rf_context() {
         #[wasm_bindgen(catch)]
         pub async fn js_webusb_disconnect(dev_id: u32) -> Result<(), JsValue>;
 
-        pub fn js_direct_sockets_supported() -> bool;
         #[wasm_bindgen(catch)]
-        pub async fn js_net_connect(
-            mode: &str,
-            host: &str,
-            port: u16,
-            path: &str,
+        pub async fn js_lna_query_permissions() -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn js_lna_request_access(
+            raw_url: &str,
+            port_hint: u16,
+        ) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn js_ws_connect(
+            raw_url: &str,
             on_chunk: &js_sys::Function,
             on_close: &js_sys::Function,
         ) -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch)]
-        pub async fn js_net_send(conn_id: u32, bytes: &[u8]) -> Result<(), JsValue>;
+        pub async fn js_ws_send_text(conn_id: u32, text: &str) -> Result<(), JsValue>;
         pub fn js_net_close(conn_id: u32);
 
         pub fn js_download_file(filename: &str, mime_type: &str, bytes: &[u8]);
         pub fn js_timestamp_tag() -> String;
         #[wasm_bindgen(catch)]
         pub async fn js_fetch_local_rf_context() -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn js_request_landscape_fullscreen() -> Result<JsValue, JsValue>;
     }
 
     pub fn format_js_err(e: JsValue) -> String {
@@ -998,12 +1013,6 @@ mod native_stub {
     }
     pub fn js_audio_push_interleaved(_samples: &[f32]) {}
     pub fn js_webusb_supported() -> bool {
-        false
-    }
-    pub fn js_is_loopback_host() -> bool {
-        false
-    }
-    pub fn js_direct_sockets_supported() -> bool {
         false
     }
     pub fn js_download_file(_filename: &str, _mime_type: &str, _bytes: &[u8]) {}

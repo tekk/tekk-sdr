@@ -22,6 +22,7 @@ const STORAGE_KEY: &str = "tekksdr_sdrpp_state_v1";
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct TelemetrySnapshot {
+    pub renderer: String,
     pub running: bool,
     pub connecting: bool,
     pub source: String,
@@ -35,15 +36,20 @@ pub struct TelemetrySnapshot {
     pub iq_samples_received: u64,
     pub bytes_per_sec: f64,
     pub snr_db: f32,
+    pub rds_synced: bool,
+    pub rds_pi: Option<String>,
+    pub rds_ps: String,
+    pub rds_rt: String,
     pub fft_min_bin_db: f32,
     pub fft_max_bin_db: f32,
     pub detected_location: String,
+    pub verified_sources: String,
     pub bookmark_count: usize,
 }
 
 pub enum ExternalControlCmd {
     SelectSource(SourceKind),
-    SetUsrpHost(String),
+    SetWsUrl(String),
     TuneVfo(u64),
     Start,
     Stop,
@@ -52,6 +58,19 @@ pub enum ExternalControlCmd {
 thread_local! {
     static LATEST_TELEMETRY_JSON: RefCell<String> = RefCell::new("{}".to_string());
     static EXT_CMD_QUEUE: RefCell<Vec<ExternalControlCmd>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE_RENDERER_LABEL: RefCell<String> = RefCell::new("webgl".to_string());
+}
+
+pub fn set_active_renderer_label(label: &str) {
+    ACTIVE_RENDERER_LABEL.with(|r| *r.borrow_mut() = label.to_string());
+}
+
+pub fn get_active_renderer_label() -> String {
+    ACTIVE_RENDERER_LABEL.with(|r| r.borrow().clone())
+}
+
+pub fn has_pending_external_cmds() -> bool {
+    EXT_CMD_QUEUE.with(|q| !q.borrow().is_empty())
 }
 
 pub fn read_latest_telemetry_json() -> String {
@@ -111,6 +130,8 @@ pub struct TekkSdrApp {
     spectrum_state: SpectrumInteractionState,
     waterfall: WaterfallView,
     pending_geo_update: Rc<RefCell<Option<GeoLocationInfo>>>,
+    software_warning_dismissed: bool,
+    mobile_layout_initialized: bool,
 
     last_fft_instant: Instant,
     last_rate_instant: Instant,
@@ -118,12 +139,19 @@ pub struct TekkSdrApp {
 
 impl TekkSdrApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::apply_sdrpp_dark_theme(&cc.egui_ctx);
+        Self::new_with_storage(&cc.egui_ctx, cc.storage)
+    }
 
-        let persisted: PersistedState = cc
-            .storage
+    pub fn new_with_storage(
+        egui_ctx: &egui::Context,
+        storage: Option<&dyn eframe::Storage>,
+    ) -> Self {
+        theme::apply_sdrpp_dark_theme(egui_ctx);
+
+        let mut persisted: PersistedState = storage
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
+        persisted.source.sanitize();
 
         let mut audio = AudioOutputEngine::default();
         audio.settings = persisted.audio;
@@ -149,16 +177,92 @@ impl TekkSdrApp {
             spectrum_state: SpectrumInteractionState::default(),
             waterfall: WaterfallView::default(),
             pending_geo_update: Rc::new(RefCell::new(None)),
+            software_warning_dismissed: false,
+            mobile_layout_initialized: false,
             last_fft_instant: now,
             last_rate_instant: now,
         };
 
         let needs_geo_refresh = app.freq_mgr.migrate_schema();
         if needs_geo_refresh || app.freq_mgr.detected_location.is_empty() {
-            app.refresh_geo_frequencies(&cc.egui_ctx);
+            app.refresh_geo_frequencies(egui_ctx);
         }
 
         app
+    }
+
+    pub fn is_active_or_pending(&self) -> bool {
+        let st = self.hardware.shared.borrow();
+        st.running
+            || st.connecting
+            || !st.iq_chunks.is_empty()
+            || self.pending_geo_update.borrow().is_some()
+            || has_pending_external_cmds()
+    }
+
+    pub fn step_logic(&mut self, ctx: &egui::Context) {
+        self.pump_dsp_and_telemetry(ctx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_test_mobile_scenario(&mut self, _ctx: &egui::Context, with_rds: bool) {
+        use crate::geo_presets::LiveFmStation;
+        let geo = GeoLocationInfo {
+            city: "Banská Bystrica".into(),
+            country_code: "SK".into(),
+            continent_code: "EU".into(),
+            latitude: 48.7386,
+            longitude: 19.1477,
+            fm_stations: vec![
+                LiveFmStation {
+                    name: "STVR Rádio Regina (Banská Bystrica - Suchá hora)".into(),
+                    frequency_mhz: 101.5,
+                    erp_kw: 100.0,
+                    pi: "5960".into(),
+                    source: "FMLIST/FMDX".into(),
+                    ..Default::default()
+                },
+                LiveFmStation {
+                    name: "BB FM Rádio (Banská Bystrica)".into(),
+                    frequency_mhz: 100.3,
+                    erp_kw: 0.05,
+                    pi: "50B3".into(),
+                    source: "FMLIST/FMDX".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        self.freq_mgr.apply_geo_location(&geo);
+        if with_rds {
+            self.dsp.demod.rds.snapshot.synced = true;
+            self.dsp.demod.rds.snapshot.pi = Some(0x50B3);
+            self.dsp.demod.rds.snapshot.ps = "BB FM   ".into();
+            self.dsp.demod.rds.snapshot.radiotext = "BB FM Radio Banska Bystrica".into();
+            self.dsp.demod.rds.snapshot.pty_label = "Pop Music";
+            self.dsp.demod.rds.snapshot.tp = true;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sidebar_open_for_test(&mut self, open: bool) {
+        self.mobile_layout_initialized = true;
+        self.sidebar_open = open;
+    }
+
+    pub fn save_to_storage(&mut self, storage: &mut dyn eframe::Storage) {
+        let state = PersistedState {
+            sidebar_open: self.sidebar_open,
+            collapse: self.collapse.clone(),
+            center_freq_hz: self.center_freq_hz,
+            vfo_freq_hz: self.vfo_freq_hz,
+            source: self.source_cfg.clone(),
+            demod: self.demod_cfg.clone(),
+            audio: self.audio.settings.clone(),
+            display: self.display_cfg.clone(),
+            freq_mgr: self.freq_mgr.clone(),
+        };
+        eframe::set_value(storage, STORAGE_KEY, &state);
     }
 
     fn refresh_geo_frequencies(&mut self, ctx: &egui::Context) {
@@ -201,6 +305,9 @@ impl TekkSdrApp {
     /// shifts VFO within the visible baseband if it fits, otherwise retunes hardware LO cleanly.
     fn tune_vfo(&mut self, target_vfo_hz: u64) {
         let clamped = target_vfo_hz.clamp(10_000, 6_000_000_000);
+        if clamped.abs_diff(self.vfo_freq_hz) > 25_000 {
+            self.dsp.demod.rds.reset_station();
+        }
         self.vfo_freq_hz = clamped;
 
         let sr = self.effective_sample_rate() as i64;
@@ -217,6 +324,9 @@ impl TekkSdrApp {
 
     fn set_center_frequency(&mut self, new_center_hz: u64) {
         let delta = new_center_hz as i64 - self.center_freq_hz as i64;
+        if delta.unsigned_abs() > 25_000 {
+            self.dsp.demod.rds.reset_station();
+        }
         self.center_freq_hz = new_center_hz.clamp(10_000, 6_000_000_000);
         self.vfo_freq_hz = (self.vfo_freq_hz as i64 + delta).clamp(10_000, 6_000_000_000) as u64;
         self.hardware.send_center_freq(self.center_freq_hz);
@@ -230,6 +340,7 @@ impl TekkSdrApp {
     }
 
     fn toggle_play_stop(&mut self, ctx: &egui::Context) {
+        self.dsp.demod.rds.reset_station();
         if self.hardware.is_running() {
             self.hardware.stop();
         } else {
@@ -264,16 +375,17 @@ impl TekkSdrApp {
             match cmd {
                 ExternalControlCmd::SelectSource(k) => {
                     if !self.hardware.is_running() {
-                        self.source_cfg.kind = k;
-                        if k == SourceKind::UsrpUhdNet {
+                        let clean = k.sanitize();
+                        self.source_cfg.kind = clean;
+                        if clean == SourceKind::WebSocketIq {
                             self.source_cfg.sample_rate_hz = 2_000_000;
-                        } else if k == SourceKind::RtlSdrUsb {
+                        } else if clean == SourceKind::RtlSdrUsb {
                             self.source_cfg.sample_rate_hz = 2_400_000;
                         }
                     }
                 }
-                ExternalControlCmd::SetUsrpHost(h) => {
-                    self.source_cfg.usrp_host = h;
+                ExternalControlCmd::SetWsUrl(url) => {
+                    self.source_cfg.ws_url = url;
                 }
                 ExternalControlCmd::TuneVfo(hz) => {
                     self.tune_vfo(hz);
@@ -375,6 +487,7 @@ impl TekkSdrApp {
         let snap = {
             let st = self.hardware.shared.borrow();
             TelemetrySnapshot {
+                renderer: get_active_renderer_label(),
                 running: st.running,
                 connecting: st.connecting,
                 source: self.source_cfg.kind.label().to_string(),
@@ -392,9 +505,14 @@ impl TekkSdrApp {
                 iq_samples_received: self.dsp.iq_samples_received,
                 bytes_per_sec: st.bytes_per_sec,
                 snr_db: self.dsp.snr_db,
+                rds_synced: self.dsp.demod.rds.snapshot.synced,
+                rds_pi: self.dsp.demod.rds.snapshot.pi_hex(),
+                rds_ps: self.dsp.demod.rds.snapshot.ps.trim().to_string(),
+                rds_rt: self.dsp.demod.rds.snapshot.radiotext.clone(),
                 fft_min_bin_db: fft_min_bin,
                 fft_max_bin_db: fft_max_bin,
                 detected_location: self.freq_mgr.detected_location.clone(),
+                verified_sources: self.freq_mgr.verified_sources_summary.clone(),
                 bookmark_count: self.freq_mgr.bookmarks.len(),
             }
         };
@@ -402,18 +520,28 @@ impl TekkSdrApp {
             LATEST_TELEMETRY_JSON.with(|c| *c.borrow_mut() = json);
         }
     }
-}
 
-impl eframe::App for TekkSdrApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.pump_dsp_and_telemetry(ctx);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    pub fn show_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let screen_rect = ctx.content_rect();
+        let screen_w = screen_rect.width().max(1.0);
+        let screen_h = screen_rect.height().max(1.0);
+        let is_mobile = screen_w < 860.0 || screen_h < 500.0;
+        let is_portrait = screen_w < 540.0 && screen_h > screen_w;
 
-        // Global keyboard shortcuts (when no text input has focus)
-        if !ctx.egui_wants_keyboard_input() {
+        // Auto-collapse sidebar on initial mobile boot so Spectrum + Waterfall fill the landscape viewport cleanly
+        if !self.mobile_layout_initialized && screen_w > 10.0 && screen_h > 10.0 {
+            self.mobile_layout_initialized = true;
+            if is_mobile {
+                self.sidebar_open = false;
+            }
+        }
+
+        let is_software_renderer = get_active_renderer_label() == "canvas2d";
+        let show_sw_modal = is_software_renderer && !self.software_warning_dismissed;
+
+        // Global keyboard shortcuts (when no text input or modal warning has focus)
+        if !show_sw_modal && !ctx.egui_wants_keyboard_input() {
             if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
                 self.toggle_play_stop(&ctx);
             }
@@ -440,11 +568,26 @@ impl eframe::App for TekkSdrApp {
 
         let top_frame = egui::Frame::new()
             .fill(theme::BG_PANEL)
-            .inner_margin(Margin::symmetric(8, 5))
+            .inner_margin(Margin::symmetric(if is_mobile { 6 } else { 8 }, if is_mobile { 4 } else { 5 }))
             .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE));
 
+        let top_bar_h = if is_portrait {
+            68.0
+        } else if is_mobile {
+            38.0
+        } else {
+            46.0
+        };
+        let live_rds_ps = if self.demod_cfg.mode == crate::dsp::demod::DemodMode::Wfm
+            && self.dsp.demod.rds.snapshot.synced
+        {
+            Some(self.dsp.demod.rds.snapshot.ps.as_str())
+        } else {
+            None
+        };
+
         let top_actions = egui::Panel::top("sdrpp_top_toolbar")
-            .exact_size(46.0)
+            .exact_size(top_bar_h)
             .frame(top_frame)
             .show(ui, |ui| {
                 show_top_bar(
@@ -454,10 +597,15 @@ impl eframe::App for TekkSdrApp {
                     is_running,
                     is_connecting,
                     self.vfo_freq_hz,
+                    self.demod_cfg.snap_interval_hz,
                     self.dsp.snr_db,
                     self.source_cfg.kind.short_badge(),
                     eff_sr,
                     bytes_per_sec,
+                    is_software_renderer,
+                    is_mobile,
+                    is_portrait,
+                    live_rds_ps,
                 )
             })
             .inner;
@@ -468,18 +616,38 @@ impl eframe::App for TekkSdrApp {
         if let Some(f) = top_actions.new_vfo_freq_hz {
             self.tune_vfo(f);
         }
+        if top_actions.show_software_renderer_info {
+            self.software_warning_dismissed = false;
+        }
+        if top_actions.request_landscape_fullscreen {
+            #[cfg(target_arch = "wasm32")]
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = js_bridge::js_request_landscape_fullscreen().await;
+            });
+        }
 
         // ====================================================================
-        // LEFT MODULE SIDEBAR (Fixed Order: Source, Radio, Audio, Display, FreqMgr, Recorder)
+        // LEFT MODULE SIDEBAR (Responsive Drawer on Mobile Portrait / Compact on Mobile Landscape)
         // ====================================================================
         let side_frame = egui::Frame::new()
             .fill(theme::BG_PANEL)
             .inner_margin(Margin::symmetric(6, 6))
             .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE));
 
+        let (side_default, side_min, side_max) = if is_portrait {
+            let full_drawer = (screen_w - 8.0).max(200.0);
+            (full_drawer, (full_drawer - 20.0).max(180.0), full_drawer)
+        } else if is_mobile {
+            let max_l = (screen_w * 0.44).clamp(210.0, 285.0);
+            (242.0f32.min(max_l), 205.0f32.min(max_l), max_l)
+        } else {
+            (300.0, 250.0, 440.0)
+        };
+
+        let prev_mode = self.demod_cfg.mode;
         let side_resp = egui::Panel::left("sdrpp_left_sidebar")
-            .default_size(300.0)
-            .size_range(250.0..=440.0)
+            .default_size(side_default)
+            .size_range(side_min..=side_max)
             .frame(side_frame)
             .show_collapsible(ui, &mut self.sidebar_open, |ui| {
                 show_sidebar(
@@ -489,17 +657,30 @@ impl eframe::App for TekkSdrApp {
                     &self.hardware,
                     &mut self.demod_cfg,
                     self.dsp.demod.stereo_pilot_locked,
+                    &self.dsp.demod.rds.snapshot,
                     self.dsp.demod.squelch.level_db(),
                     &mut self.audio,
                     &mut self.display_cfg,
                     &mut self.freq_mgr,
                     &mut self.recorder,
                     self.vfo_freq_hz,
+                    is_mobile,
+                    is_portrait,
                 )
             });
 
+        if self.demod_cfg.mode != prev_mode && self.demod_cfg.mode != crate::dsp::demod::DemodMode::Wfm {
+            self.dsp.demod.rds.reset_station();
+        }
+
         if let Some(inner) = side_resp {
             let act = inner.inner;
+            if act.close_mobile_drawer {
+                self.sidebar_open = false;
+            }
+            if act.reset_rds {
+                self.dsp.demod.rds.reset_station();
+            }
             if act.source_gain_changed {
                 self.hardware.send_gain_update(&self.source_cfg);
             }
@@ -615,6 +796,8 @@ impl eframe::App for TekkSdrApp {
                     &self.freq_mgr.bookmarks,
                     self.freq_mgr.show_bookmarks_in_spectrum,
                     self.freq_mgr.show_band_plan,
+                    Some(&self.dsp.demod.rds.snapshot),
+                    is_mobile,
                 );
 
                 if let Some(f) = spec_actions.new_vfo_freq_hz {
@@ -658,21 +841,107 @@ impl eframe::App for TekkSdrApp {
                     }
                 }
             });
+
+        if is_software_renderer && !self.software_warning_dismissed {
+            self.show_software_renderer_warning_dialog(&ctx);
+        }
+    }
+
+    fn show_software_renderer_warning_dialog(&mut self, ctx: &egui::Context) {
+        let screen_rect = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("sw_renderer_modal_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen_rect.min)
+            .show(ctx, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(screen_rect.size(), Sense::click_and_drag());
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(5, 7, 10, 165),
+                );
+            });
+
+        let modal_frame = egui::Frame::new()
+            .fill(theme::BG_PANEL)
+            .stroke(Stroke::new(1.5, theme::WARN_AMBER))
+            .corner_radius(egui::CornerRadius::same(4))
+            .inner_margin(Margin::symmetric(16, 14));
+
+        let dialog_w = (screen_rect.width() - 28.0).clamp(240.0, 450.0);
+        egui::Window::new("⚠ Fallback Software-Rendering Mode")
+            .id(egui::Id::unique("sw_renderer_warning_dialog"))
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .fixed_size(egui::vec2(dialog_w, 0.0))
+            .frame(modal_frame)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+
+                ui.label(
+                    egui::RichText::new(
+                        "TekkSDR is currently running in fallback software-rendering mode (HTML5 Canvas 2D) because WebGL / WebGL2 is unavailable in this browser.",
+                    )
+                    .color(theme::TEXT_PRIMARY)
+                    .strong(),
+                );
+
+                ui.label(
+                    egui::RichText::new(
+                        "All WebUSB & Network SDR drivers, DSP demodulators, spectrum, and waterfall views remain functional, though high-rate rendering will use additional CPU instead of your GPU.",
+                    )
+                    .color(theme::TEXT_MUTED),
+                );
+
+                egui::Frame::new()
+                    .fill(theme::BG_SUBPANEL)
+                    .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                    .corner_radius(egui::CornerRadius::same(3))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                "Tip: To enable GPU-accelerated WebGL2, turn on hardware/graphics acceleration in your browser settings (e.g. chrome://settings/system) or allow WebGL in privacy shields, then reload.",
+                            )
+                            .small()
+                            .color(theme::TEXT_MUTED),
+                        );
+                    });
+
+                ui.add_space(4.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let ok_btn = egui::Button::new(
+                        egui::RichText::new("Continue in Software Mode")
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(theme::ACCENT_BLUE)
+                    .min_size(egui::vec2(180.0, 28.0));
+
+                    let dismiss_key = ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
+                    });
+                    if ui.add(ok_btn).clicked() || dismiss_key {
+                        self.software_warning_dismissed = true;
+                    }
+                });
+            });
+    }
+}
+
+impl eframe::App for TekkSdrApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.step_logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show_ui(ui);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        let state = PersistedState {
-            sidebar_open: self.sidebar_open,
-            collapse: self.collapse.clone(),
-            center_freq_hz: self.center_freq_hz,
-            vfo_freq_hz: self.vfo_freq_hz,
-            source: self.source_cfg.clone(),
-            demod: self.demod_cfg.clone(),
-            audio: self.audio.settings.clone(),
-            display: self.display_cfg.clone(),
-            freq_mgr: self.freq_mgr.clone(),
-        };
-        eframe::set_value(storage, STORAGE_KEY, &state);
+        self.save_to_storage(storage);
     }
 
     #[cfg(target_arch = "wasm32")]

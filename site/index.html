@@ -18,8 +18,8 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@500;600&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/assets/site.css?v=1">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/site.css?v=2">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -29,7 +29,7 @@
     <a class="brand" href="/">
       <svg class="logo" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
         <circle cx="60" cy="60" r="39" fill="none" stroke="#9AA3AE" stroke-width="13"/>
-        <g stroke="#4DA3FF" stroke-width="5" stroke-linecap="round">
+        <g stroke="#F5BE41" stroke-width="5" stroke-linecap="round">
           <line x1="35" y1="75" x2="35" y2="65"/>
           <line x1="45" y1="75" x2="45" y2="54"/>
           <line x1="55" y1="75" x2="55" y2="38"/>
@@ -123,7 +123,7 @@
       <img class="ch-poster" src="/img/ch-webusb-source.webp" alt="" width="600" height="480" loading="lazy">
       <p class="kicker">Space &amp; Network</p>
       <h2>Satellites, sondes, and remote radios</h2>
-      <p>Dedicated <b>Amateur Radio</b> and <b>Satellites</b> lists track ISS, Meteor-M LRPT, NOAA APT, hemisphere-matched QO-100 / GOES / GK-2A downlinks, and national RS41 weather balloons &mdash; locally over USB or remotely via <code>rtl_tcp</code>, SpyServer, Pluto <code>iiod</code>, and USRP / UHD.</p>
+      <p>Dedicated <b>Amateur Radio</b> and <b>Satellites</b> lists track ISS, Meteor-M LRPT, SONATE-2, hemisphere-matched QO-100 / GOES / GK-2A downlinks, and national RS41 weather balloons &mdash; locally over WebUSB or across your LAN via browser-native WebSocket IQ streams.</p>
     </section>
   </div>
 </section>
@@ -135,8 +135,8 @@
       <span>Pure Rust compiled to <code>wasm32-unknown-unknown</code> + WebGL2 + AudioWorklet</span>
     </div>
     <div class="figure">
-      <b>9 drivers</b>
-      <span>4 direct WebUSB SDR drivers &amp; 5 network SDR protocols</span>
+      <b>5 sources</b>
+      <span>4 direct WebUSB SDR drivers &amp; native browser WebSocket IQ</span>
     </div>
     <div class="figure">
       <b>7 modes</b>
@@ -191,8 +191,8 @@
   <section class="section" id="hardware">
     <div class="prose">
       <p class="kicker">Supported Hardware</p>
-      <h2>USB dongles and network SDR servers</h2>
-      <p>WebUSB drivers speak vendor control and bulk transfers directly from WebAssembly in Chromium-based browsers over HTTPS. Network drivers connect over WebSocket proxies, Direct Sockets (IWA), or the included <code>server.py</code> local gateway.</p>
+      <h2>USB dongles and browser-native WebSocket IQ</h2>
+      <p>WebUSB drivers speak vendor control and bulk transfers directly from WebAssembly in Chromium-based browsers over HTTPS. For network receivers, TekkSDR connects directly over standard browser WebSockets (<code>ws://</code> on your local network via Chrome's Local Network Access prompt, or <code>wss://</code> over TLS).</p>
     </div>
     <div class="tablewrap">
       <table>
@@ -225,21 +225,15 @@
           </tr>
           <tr>
             <td class="em">ADALM-Pluto (PlutoSDR)</td>
-            <td><span class="badge">WebUSB</span> <span class="badge net">Network</span></td>
+            <td><span class="badge">WebUSB</span></td>
             <td><code>int16</code> IQ · 521 kS/s &ndash; 6 MS/s</td>
-            <td>AD9361/AD9363 70 MHz &ndash; 6 GHz via USB bulk or <code>iiod</code> TCP 30431</td>
+            <td>AD9361/AD9363 70 MHz &ndash; 6 GHz direct USB bulk IIOD streaming</td>
           </tr>
           <tr>
-            <td class="em">Ettus USRP &amp; MicroPhase ANTSDR</td>
-            <td><span class="badge net">Network</span></td>
-            <td><code>cs16</code> IQ · UHD bridge</td>
-            <td>B2x0 / N2x0 / X3x0 / ANTSDR E200 &amp; E310 via <code>server.py</code> <code>/ws/usrp</code></td>
-          </tr>
-          <tr>
-            <td class="em">rtl_tcp / SpyServer / SoapyRemote</td>
-            <td><span class="badge net">Network</span></td>
-            <td><code>uint8</code> / <code>int16</code> / <code>cs16</code> IQ</td>
-            <td>Connect to remote LAN/WAN receivers over WebSocket or local TCP gateway</td>
+            <td class="em">WebSocket IQ Stream</td>
+            <td><span class="badge net">WebSocket</span></td>
+            <td><code>cs16</code> / <code>cu8</code> / <code>cs8</code> / <code>cf32</code> IQ</td>
+            <td>Direct browser <code>ws://</code> (Chrome Local Network Access) &amp; <code>wss://</code> IQ streams</td>
           </tr>
         </tbody>
       </table>
@@ -269,7 +263,7 @@ SUBSYSTEM=="usb", ATTR{idVendor}=="0456", ATTR{idProduct}=="b673", MODE="0660", 
 EOF
 sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
       <div class="callout">
-        <p><b>Local LAN &amp; USRP gateway:</b> To bridge raw-TCP LAN servers (<code>rtl_tcp</code>, <code>SpyServer</code>, <code>iiod</code>) or UHD/ANTSDR network radios locally, run <code>./server.py</code> from the repository on <code>127.0.0.1:18420</code>.</p>
+        <p><b>Local Network WebSocket IQ:</b> When connecting to a <code>ws://</code> IQ stream on your LAN from HTTPS, Chrome prompts for <b>Local Network Access</b> permission and streams binary IQ directly to the browser tab.</p>
       </div>
     </div>
   </section>
@@ -293,7 +287,7 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
       <a class="brand brand-small" href="/">
         <svg class="logo" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
           <circle cx="60" cy="60" r="39" fill="none" stroke="#9AA3AE" stroke-width="13"/>
-          <g stroke="#4DA3FF" stroke-width="5" stroke-linecap="round">
+          <g stroke="#F5BE41" stroke-width="5" stroke-linecap="round">
             <line x1="35" y1="75" x2="35" y2="65"/>
             <line x1="45" y1="75" x2="45" y2="54"/>
             <line x1="55" y1="75" x2="55" y2="38"/>

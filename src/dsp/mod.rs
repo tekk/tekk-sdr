@@ -2,6 +2,7 @@ pub mod agc;
 pub mod demod;
 pub mod fft;
 pub mod filters;
+pub mod rds;
 
 use std::collections::VecDeque;
 

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::colormaps::ColorMap;
 use crate::dsp::demod::{DemodConfig, DemodMode};
 use crate::dsp::fft::FftWindow;
+use crate::dsp::rds::RdsSnapshot;
 use crate::freq_manager::{FrequencyBookmark, ITU_R1_BAND_PLAN};
 use crate::theme::{self, AXIS_LEFT_GUTTER};
 
@@ -104,6 +105,8 @@ pub fn show_spectrum(
     bookmarks: &[FrequencyBookmark],
     show_bookmarks: bool,
     show_band_plan: bool,
+    rds: Option<&RdsSnapshot>,
+    is_mobile: bool,
 ) -> SpectrumActions {
     let mut actions = SpectrumActions {
         new_vfo_freq_hz: None,
@@ -112,12 +115,17 @@ pub fn show_spectrum(
         apply_bookmark: None,
     };
 
-    if rect.width() < 80.0 || rect.height() < 50.0 {
+    if rect.width() < (AXIS_LEFT_GUTTER + 36.0) || rect.height() < 44.0 {
         return actions;
     }
 
-    let ruler_h = 22.0;
-    let band_h = if show_band_plan { 15.0 } else { 0.0 };
+    let compact_h = rect.height() < 165.0;
+    let ruler_h = if compact_h { 18.0 } else { 22.0 };
+    let band_h = if show_band_plan && rect.height() > 95.0 {
+        if compact_h { 12.0 } else { 15.0 }
+    } else {
+        0.0
+    };
 
     let gutter_rect = Rect::from_min_max(
         rect.min,
@@ -372,9 +380,12 @@ pub fn show_spectrum(
         );
     }
 
-    // 6. Bookmarks Overlay in Spectrum (clickable flags!)
+    // 6. Bookmarks Overlay in Spectrum (clickable flags — safely bounded on narrow mobile viewports!)
     let mut bookmark_clicked = false;
-    if show_bookmarks {
+    if show_bookmarks && plot_rect.width() >= 48.0 {
+        let max_allowed_w = (plot_rect.width() - 6.0).clamp(24.0, if is_mobile { 108.0 } else { 140.0 });
+        let min_allowed_w = (36.0f32).min(max_allowed_w);
+
         for bm in bookmarks {
             let bf = bm.frequency_hz as f64;
             if bf < vis_start_hz || bf > vis_end_hz {
@@ -389,12 +400,12 @@ pub fn show_spectrum(
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(245, 194, 66, 95)),
             );
 
-            let label_w = (bm.name.chars().count() as f32 * 6.4 + 10.0).clamp(36.0, 140.0);
+            let label_w = (bm.name.chars().count() as f32 * 6.4 + 10.0).clamp(min_allowed_w, max_allowed_w);
+            let min_tag_x = plot_rect.left() + 2.0;
+            let max_tag_x = (plot_rect.right() - label_w - 2.0).max(min_tag_x);
+            let tag_x = (bx - label_w * 0.5).clamp(min_tag_x, max_tag_x);
             let tag_rect = Rect::from_min_size(
-                Pos2::new(
-                    (bx - label_w * 0.5).clamp(plot_rect.left() + 2.0, plot_rect.right() - label_w - 2.0),
-                    plot_rect.top() + 4.0,
-                ),
+                Pos2::new(tag_x, plot_rect.top() + 4.0),
                 egui::vec2(label_w, 16.0),
             );
             let tag_resp = ui.interact(
@@ -414,16 +425,86 @@ pub fn show_spectrum(
                 Stroke::new(1.0, theme::WARN_AMBER),
                 StrokeKind::Inside,
             );
+            let max_flag_chars = ((label_w - 8.0) / 6.2).floor().max(3.0) as usize;
+            let display_name: String = if bm.name.chars().count() > max_flag_chars {
+                let mut s: String = bm.name.chars().take(max_flag_chars.saturating_sub(1)).collect();
+                s.push('…');
+                s
+            } else {
+                bm.name.clone()
+            };
             clip_plot.text(
                 tag_rect.center(),
                 Align2::CENTER_CENTER,
-                &bm.name,
+                display_name,
                 FontId::new(10.0, FontFamily::Proportional),
                 Color32::from_rgb(255, 228, 150),
             );
             if tag_resp.clicked() {
                 actions.apply_bookmark = Some(bm.clone());
                 bookmark_clicked = true;
+            }
+        }
+    }
+
+    // 6b. Live WFM RDS HUD Overlay (visible even when mobile sidebar is closed!)
+    if demod_cfg.mode == DemodMode::Wfm {
+        if let Some(rds_snap) = rds {
+            if rds_snap.has_any_data() && plot_rect.width() >= 140.0 && plot_rect.height() >= 48.0 {
+                let ps_str = if rds_snap.ps.trim().is_empty() {
+                    "RDS"
+                } else {
+                    rds_snap.ps.trim()
+                };
+                let mut hud_text = format!("● {ps_str}");
+                if let Some(pi_hex) = rds_snap.pi_hex() {
+                    hud_text.push_str(&format!(" [{pi_hex}]"));
+                }
+                if !rds_snap.pty_label.is_empty() && plot_rect.width() > 340.0 {
+                    hud_text.push_str(&format!(" · {}", rds_snap.pty_label));
+                }
+                if rds_snap.tp {
+                    hud_text.push_str(" · TP");
+                }
+                if rds_snap.ta {
+                    hud_text.push_str(" · TA");
+                }
+                if !rds_snap.radiotext.is_empty() && plot_rect.width() > 260.0 {
+                    let max_rt_chars = (((plot_rect.width() * 0.55) / 6.5) as usize).clamp(12, 64);
+                    let rt_clean: String = if rds_snap.radiotext.chars().count() > max_rt_chars {
+                        let mut s: String = rds_snap.radiotext.chars().take(max_rt_chars - 1).collect();
+                        s.push('…');
+                        s
+                    } else {
+                        rds_snap.radiotext.clone()
+                    };
+                    hud_text.push_str(&format!("  —  {rt_clean}"));
+                }
+
+                let hud_font = FontId::new(if is_mobile { 10.5 } else { 11.0 }, FontFamily::Monospace);
+                let galley = clip_plot.layout_no_wrap(hud_text, hud_font, theme::TEXT_PRIMARY);
+                let hud_w = (galley.size().x + 14.0).min(plot_rect.width() - 12.0).max(40.0);
+                let hud_y = if show_bookmarks {
+                    plot_rect.top() + 24.0
+                } else {
+                    plot_rect.top() + 6.0
+                };
+                let hud_rect = Rect::from_min_size(
+                    Pos2::new((plot_rect.right() - hud_w - 6.0).max(plot_rect.left() + 4.0), hud_y),
+                    egui::vec2(hud_w, 20.0),
+                );
+                clip_plot.rect(
+                    hud_rect,
+                    CornerRadius::same(3),
+                    Color32::from_rgba_unmultiplied(14, 24, 34, 228),
+                    Stroke::new(1.0, theme::ACCENT_CYAN),
+                    StrokeKind::Inside,
+                );
+                clip_plot.galley(
+                    Pos2::new(hud_rect.left() + 7.0, hud_rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    theme::ACCENT_CYAN,
+                );
             }
         }
     }
@@ -436,8 +517,8 @@ pub fn show_spectrum(
     );
 
     let hover_pos = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
-    let edge_grab_px = 6.0;
-    let center_grab_px = 8.0;
+    let edge_grab_px = if is_mobile { 14.0 } else { 6.0 };
+    let center_grab_px = if is_mobile { 16.0 } else { 8.0 };
 
     let near_left_edge = hover_pos
         .map(|p| (p.x - pb_x0).abs() <= edge_grab_px && demod_cfg.mode != DemodMode::Usb)
@@ -543,6 +624,18 @@ pub fn show_spectrum(
         }
     }
 
+    // Two-finger touch pinch-to-zoom & Mouse wheel zoom / VFO step
+    let pinch_zoom = ui.input(|i| i.zoom_delta());
+    if (pinch_zoom - 1.0).abs() > 0.004 && (resp.hovered() || hover_pos.map(|p| plot_rect.contains(p)).unwrap_or(false)) {
+        let anchor_norm = hover_pos
+            .map(|pos| u0 + ((pos.x - plot_rect.left()) / plot_rect.width()).clamp(0.0, 1.0) * (u1 - u0))
+            .unwrap_or(display.zoom_center_norm);
+        let new_zoom = (display.zoom * pinch_zoom).clamp(1.0, 32.0);
+        display.zoom = new_zoom;
+        let half = 0.5 / new_zoom;
+        display.zoom_center_norm = anchor_norm.clamp(half, 1.0 - half);
+    }
+
     // Mouse wheel: Ctrl+Wheel (or wheel outside passband) zooms spectrum around cursor;
     // Wheel inside VFO passband steps VFO frequency by snap interval!
     if resp.hovered() {
@@ -567,40 +660,44 @@ pub fn show_spectrum(
         }
     }
 
-    // 7. Live Cursor Crosshair & Frequency/dBFS Readout Overlay
-    if let Some(pos) = resp.hover_pos() {
-        if plot_rect.contains(pos) {
-            let cur_hz = x_to_hz(pos.x).max(0.0);
-            let cur_db = min_db + (1.0 - (pos.y - plot_rect.top()) / plot_rect.height()) * db_span;
+    // 7. Live Cursor Crosshair & Frequency/dBFS Readout Overlay (desktop hover only so mobile taps don't linger)
+    if !is_mobile {
+        if let Some(pos) = resp.hover_pos() {
+            if plot_rect.contains(pos) {
+                let cur_hz = x_to_hz(pos.x).max(0.0);
+                let cur_db = min_db + (1.0 - (pos.y - plot_rect.top()) / plot_rect.height()) * db_span;
 
-            clip_plot.line_segment(
-                [Pos2::new(pos.x, plot_rect.top()), Pos2::new(pos.x, plot_rect.bottom())],
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(200, 215, 230, 45)),
-            );
-            clip_plot.line_segment(
-                [Pos2::new(plot_rect.left(), pos.y), Pos2::new(plot_rect.right(), pos.y)],
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(200, 215, 230, 45)),
-            );
+                clip_plot.line_segment(
+                    [Pos2::new(pos.x, plot_rect.top()), Pos2::new(pos.x, plot_rect.bottom())],
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(200, 215, 230, 45)),
+                );
+                clip_plot.line_segment(
+                    [Pos2::new(plot_rect.left(), pos.y), Pos2::new(plot_rect.right(), pos.y)],
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(200, 215, 230, 45)),
+                );
 
-            let info_str = format!("{:.6} MHz  |  {:.1} dBFS", cur_hz / 1_000_000.0, cur_db);
-            let badge = Rect::from_min_size(
-                Pos2::new(plot_rect.left() + 8.0, plot_rect.top() + 24.0),
-                egui::vec2(195.0, 18.0),
-            );
-            clip_plot.rect(
-                badge,
-                CornerRadius::same(2),
-                Color32::from_rgba_unmultiplied(15, 18, 23, 210),
-                Stroke::new(1.0, theme::BORDER_SUBTLE),
-                StrokeKind::Inside,
-            );
-            clip_plot.text(
-                badge.center(),
-                Align2::CENTER_CENTER,
-                info_str,
-                FontId::new(10.5, FontFamily::Monospace),
-                theme::TEXT_PRIMARY,
-            );
+                if plot_rect.width() >= 220.0 {
+                    let info_str = format!("{:.6} MHz  |  {:.1} dBFS", cur_hz / 1_000_000.0, cur_db);
+                    let badge = Rect::from_min_size(
+                        Pos2::new(plot_rect.left() + 8.0, plot_rect.top() + 24.0),
+                        egui::vec2(195.0, 18.0),
+                    );
+                    clip_plot.rect(
+                        badge,
+                        CornerRadius::same(2),
+                        Color32::from_rgba_unmultiplied(15, 18, 23, 210),
+                        Stroke::new(1.0, theme::BORDER_SUBTLE),
+                        StrokeKind::Inside,
+                    );
+                    clip_plot.text(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        info_str,
+                        FontId::new(10.5, FontFamily::Monospace),
+                        theme::TEXT_PRIMARY,
+                    );
+                }
+            }
         }
     }
 

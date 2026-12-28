@@ -7,6 +7,7 @@ use super::agc::{AgcMode, AgcProcessor, SquelchProcessor};
 use super::filters::{
     BiquadLowPass, ComplexBandpassFir, DcBlocker, DeemphasisFilter, FractionalStereoResampler,
 };
+use super::rds::RdsDecoder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DemodMode {
@@ -240,6 +241,7 @@ pub struct Demodulator {
     if_left: Vec<f32>,
     if_right: Vec<f32>,
     pub stereo_pilot_locked: bool,
+    pub rds: RdsDecoder,
 }
 
 impl Default for Demodulator {
@@ -261,6 +263,7 @@ impl Default for Demodulator {
             if_left: Vec::new(),
             if_right: Vec::new(),
             stereo_pilot_locked: false,
+            rds: RdsDecoder::default(),
         }
     }
 }
@@ -313,6 +316,7 @@ impl Demodulator {
                 self.deemph_l.configure(if_sample_rate, tau);
                 self.deemph_r.configure(if_sample_rate, tau);
                 self.stereo_pll.configure(if_sample_rate);
+                self.rds.configure(if_sample_rate);
 
                 let mut pilot_locked = false;
                 for &z in &self.filtered_iq {
@@ -320,6 +324,7 @@ impl Demodulator {
                     self.prev_fm = z;
                     let mpx = prod.im.atan2(prod.re) * fm_gain;
 
+                    self.rds.process_mpx_sample(mpx);
                     let (carrier_38k, locked) = self.stereo_pll.step(mpx);
                     pilot_locked = locked;
                     let mono = self.lpf_sum.process(mpx);
