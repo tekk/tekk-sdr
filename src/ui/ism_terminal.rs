@@ -310,15 +310,20 @@ pub fn show_ism_sidebar_section(
             .on_hover_text("rtl_433 -A pulse analyzer: log unknown OOK/FSK pulse bursts");
     });
 
-    // Row 5: Filter + Auto-scroll + Test IQ + Save JSONL + Clear
+    // Row 5: Filter input + Auto-scroll toggle
     ui.horizontal(|ui| {
+        let filter_w = (ui.available_width() - 66.0).max(72.0);
         ui.add(
             egui::TextEdit::singleline(&mut ism.settings.filter_query)
                 .hint_text("Filter model / id...")
-                .desired_width((ui.available_width() - 156.0).max(64.0)),
+                .desired_width(filter_w),
         );
         ui.checkbox(&mut ism.settings.auto_scroll, "Follow")
             .on_hover_text("Auto-scroll terminal to newest decoded packet");
+    });
+
+    // Row 6: Action buttons (Test IQ, Export JSONL, Clear)
+    ui.horizontal(|ui| {
         if ui
             .small_button("Test IQ")
             .on_hover_text("Feed synthesized 433.92M OOK & 868.3M FSK IQ burst through DSP decoder")
@@ -327,14 +332,14 @@ pub fn show_ism_sidebar_section(
             actions.run_self_test_iq = true;
         }
         if ui
-            .small_button("JSONL")
+            .small_button("Save .jsonl")
             .on_hover_text("Download decoded packets as NDJSON (.jsonl)")
             .clicked()
         {
             actions.export_ism_jsonl = true;
         }
         if ui
-            .small_button("CLR")
+            .small_button("Clear")
             .on_hover_text("Clear rtl_433 terminal output")
             .clicked()
         {
@@ -364,12 +369,12 @@ pub fn show_ism_sidebar_section(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("⧉ Terminal detached in floating window")
+                        RichText::new("⧉ Detached in window")
                             .small()
                             .color(theme::ACCENT_CYAN),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("↙ Dock Here").clicked() {
+                        if ui.small_button("↙ Dock").clicked() {
                             ism.settings.terminal_detached = false;
                         }
                     });
@@ -404,7 +409,7 @@ pub fn show_detached_ism_terminal_window(
     egui::Window::new("rtl_433 - ISM Decode Terminal")
         .id(egui::Id::unique("rtl433_detached_terminal_window"))
         .open(&mut open_flag)
-        .default_pos(egui::pos2(332.0, 68.0))
+        .default_pos(egui::pos2(362.0, 68.0))
         .default_size(egui::vec2(690.0, 410.0))
         .min_size(egui::vec2(360.0, 210.0))
         .resizable(true)
