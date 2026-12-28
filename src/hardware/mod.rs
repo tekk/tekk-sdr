@@ -847,6 +847,23 @@ mod wasm_runners {
     ) -> Result<(), String> {
         let dev_info = resolve_usb_device(&shared, settings.kind).await?;
         let dev_id = dev_info.id;
+        let res =
+            run_webusb_session_inner(shared, settings, initial_freq_hz, ctx, dev_info).await;
+        if res.is_err() {
+            js_bridge::js_webusb_stop_bulk_stream(dev_id);
+            webusb::io::close(dev_id).await;
+        }
+        res
+    }
+
+    async fn run_webusb_session_inner(
+        shared: Rc<RefCell<SharedHardwareState>>,
+        settings: SourceSettings,
+        initial_freq_hz: u64,
+        ctx: egui::Context,
+        dev_info: webusb::UsbDeviceInfo,
+    ) -> Result<(), String> {
+        let dev_id = dev_info.id;
         let vid = dev_info.vendor_id;
         let pid = dev_info.product_id;
 

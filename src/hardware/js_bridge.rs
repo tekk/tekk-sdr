@@ -285,7 +285,7 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
         } catch (err) {
             throw new Error(
                 `Unable to claim USB interface ${ifaceNum}: ${err.message || err}. ` +
-                `On Linux, ensure udev rules grant user access and kernel DVB/SDR drivers are unloaded.`
+                `Close any other browser tab or SDR app using this device, and on Linux ensure udev rules grant user access and kernel DVB/SDR drivers are unloaded.`
             );
         }
 
@@ -491,7 +491,16 @@ export async function js_webusb_close(devId) {
     const dev = usbDevices.get(devId);
     if (!dev) return;
     try {
-        if (dev.opened) await dev.close();
+        if (dev.opened) {
+            if (dev.configuration && dev.configuration.interfaces) {
+                for (const iface of dev.configuration.interfaces) {
+                    if (iface.claimed) {
+                        try { await dev.releaseInterface(iface.interfaceNumber); } catch (_) {}
+                    }
+                }
+            }
+            await dev.close();
+        }
     } catch (_) {}
 }
 
