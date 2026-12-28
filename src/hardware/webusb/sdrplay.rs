@@ -388,9 +388,12 @@ pub mod driver {
 
     impl SdrplayUsb {
         pub async fn open(dev_id: u32, vid: u16, pid: u16, prefer_isoc: bool) -> Result<Self, String> {
-            // Try preferred alt-setting first (Alt 1 = Isochronous, Alt 3 = Bulk), falling back if unavailable
-            let first_alt = if prefer_isoc { 1 } else { 3 };
-            let second_alt = if prefer_isoc { 3 } else { 1 };
+            // Claim interface 0 at default Alt 0 first so any leftover streaming can be stopped cleanly
+            let _ = io::open_and_claim(dev_id, 1, 0, 0).await?;
+
+            // Discover and select preferred streaming alternate setting (-3 = Isochronous IN, -2 = Bulk IN)
+            let first_alt = if prefer_isoc { -3 } else { -2 };
+            let second_alt = if prefer_isoc { -2 } else { -3 };
 
             let claimed = match io::open_and_claim(dev_id, 1, 0, first_alt).await {
                 Ok(c) if (prefer_isoc && c.isoc_in_ep > 0) || (!prefer_isoc && c.bulk_in_ep > 0) => c,
@@ -408,7 +411,8 @@ pub mod driver {
                 model_name: variant_name(vid, pid),
                 sdrplay_flavour: vid == 0x1df7 && pid >= 0x2500,
                 use_isoc,
-                bulk_in_ep: if claimed.bulk_in_ep > 0 { claimed.bulk_in_ep } else { 3 },
+                // Note: both Isochronous (Alt 1) and Bulk (Alt 3) on MSi2500/RSP use EP 0x81 (1)
+                bulk_in_ep: if claimed.bulk_in_ep > 0 { claimed.bulk_in_ep } else { 1 },
                 isoc_in_ep: if claimed.isoc_in_ep > 0 { claimed.isoc_in_ep } else { 1 },
                 isoc_packet_size: claimed.isoc_packet_size.max(3072),
                 format: MiriPacketFormat::Fmt252S16,
@@ -417,15 +421,32 @@ pub mod driver {
                 sample_rate_hz: 2_000_000,
             };
 
+            // Ensure any previous streaming session is halted before ADC init (matches mirisdr_setup)
+            let _ = s.ctrl_out(CMD_STOP_STREAMING, 0, 0).await;
+            let _ = s.write_reg(0x03, 0x010000).await;
             s.adc_init().await?;
             Ok(s)
+        }
+
+        async fn ctrl_out(&self, cmd: u8, w_value: u16, w_index: u16) -> Result<(), String> {
+            // Linux kernel `msi2500.c` uses device recipient (`0x40`), which WebUSB permits for
+            // arbitrary 16-bit `wIndex` register words (whereas WebUSB rejects `"endpoint"` when
+            // `wIndex & 0x0f` is non-zero and not a claimed endpoint number).
+            match io::vendor_out(self.dev_id, cmd, w_value, w_index, &[]).await {
+                Ok(()) => Ok(()),
+                Err(e) if (w_index & 0x0f) == 0 => {
+                    io::vendor_ep_out(self.dev_id, cmd, w_value, w_index, &[])
+                        .await
+                        .or(Err(e))
+                }
+                Err(e) => Err(e),
+            }
         }
 
         pub async fn write_reg(&self, reg: u8, val: u32) -> Result<(), String> {
             let w_value = (((val & 0xff) as u16) << 8) | (reg as u16);
             let w_index = ((val >> 8) & 0xffff) as u16;
-            // MSi2500 control pipe uses endpoint recipient (bmRequestType = 0x42)
-            io::vendor_ep_out(self.dev_id, CMD_WREG, w_value, w_index, &[]).await
+            self.ctrl_out(CMD_WREG, w_value, w_index).await
         }
 
         async fn adc_init(&self) -> Result<(), String> {
@@ -540,16 +561,16 @@ pub mod driver {
 
             // RSP1/RSP1A/RSP2 FM & DAB notch GPIO (0x13: bit 0 = DAB, bit 2 = Broadcast FM)
             let notch_val: u16 = if fm_dab_notch { 0x05 } else { 0x00 };
-            let _ = io::vendor_ep_out(self.dev_id, CMD_WGPIO, (0x13 << 8) | notch_val, 0, &[]).await;
+            let _ = self.ctrl_out(CMD_WGPIO, (0x13 << 8) | notch_val, 0).await;
             Ok(())
         }
 
         pub async fn start_stream(&self) -> Result<(), String> {
-            io::vendor_ep_out(self.dev_id, CMD_START_STREAMING, 0, 0, &[]).await
+            self.ctrl_out(CMD_START_STREAMING, 0, 0).await
         }
 
         pub async fn stop_stream(&self) -> Result<(), String> {
-            let _ = io::vendor_ep_out(self.dev_id, CMD_STOP_STREAMING, 0, 0, &[]).await;
+            let _ = self.ctrl_out(CMD_STOP_STREAMING, 0, 0).await;
             let _ = self.write_reg(0x03, 0x010000).await;
             Ok(())
         }

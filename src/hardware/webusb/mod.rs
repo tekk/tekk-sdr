@@ -153,6 +153,10 @@ pub mod io {
         Ok(js_sys::Uint8Array::new(&val).to_vec())
     }
 
+    pub async fn clear_halt_in(dev_id: u32, ep: u8) {
+        let _ = js_bridge::js_webusb_clear_halt_in(dev_id, ep).await;
+    }
+
     pub async fn bulk_out(dev_id: u32, ep: u8, data: &[u8]) -> Result<(), String> {
         js_bridge::js_webusb_bulk_out(dev_id, ep, data)
             .await

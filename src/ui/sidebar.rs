@@ -120,6 +120,7 @@ pub fn show_sidebar(
                                     .changed()
                                 {
                                     source_cfg.sample_rate_hz = k.default_sample_rate_hz();
+                                    hardware.on_source_kind_changed(k);
                                 }
                             }
                         });

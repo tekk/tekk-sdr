@@ -289,11 +289,25 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
             );
         }
 
-        if (altSetting >= 0) {
+        const claimed = dev.configuration.interfaces.find((i) => i.interfaceNumber === ifaceNum);
+        if (altSetting === -2 && claimed && claimed.alternates) {
+            const bulkAlt = claimed.alternates.find(
+                (a) => a.endpoints && a.endpoints.some((e) => e.type === 'bulk' && e.direction === 'in')
+            );
+            if (bulkAlt) {
+                try { await dev.selectAlternateInterface(ifaceNum, bulkAlt.alternateSetting); } catch (_) {}
+            }
+        } else if (altSetting === -3 && claimed && claimed.alternates) {
+            const isocAlt = claimed.alternates.find(
+                (a) => a.endpoints && a.endpoints.some((e) => e.type === 'isochronous' && e.direction === 'in')
+            );
+            if (isocAlt) {
+                try { await dev.selectAlternateInterface(ifaceNum, isocAlt.alternateSetting); } catch (_) {}
+            }
+        } else if (altSetting >= 0) {
             try { await dev.selectAlternateInterface(ifaceNum, altSetting); } catch (_) {}
         }
 
-        const claimed = dev.configuration.interfaces.find((i) => i.interfaceNumber === ifaceNum);
         const activeAlt = claimed?.alternate || claimed?.alternates?.[0];
         if (activeAlt && activeAlt.endpoints) {
             const epIn = activeAlt.endpoints.find((e) => e.type === 'bulk' && e.direction === 'in');
@@ -344,6 +358,14 @@ export async function js_webusb_bulk_in(devId, endpointNumber, length) {
         throw new Error(`USB transferIn failed: ${res.status}`);
     }
     return new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+}
+
+export async function js_webusb_clear_halt_in(devId, endpointNumber) {
+    const dev = usbDevices.get(devId);
+    if (!dev || !dev.opened) return;
+    try {
+        await dev.clearHalt('in', endpointNumber);
+    } catch (_) {}
 }
 
 export async function js_webusb_bulk_out(devId, endpointNumber, data) {
@@ -1167,6 +1189,11 @@ export async function js_fetch_local_rf_context() {
             endpoint_number: u8,
             length: u32,
         ) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn js_webusb_clear_halt_in(
+            dev_id: u32,
+            endpoint_number: u8,
+        ) -> Result<(), JsValue>;
         #[wasm_bindgen(catch)]
         pub async fn js_webusb_bulk_out(
             dev_id: u32,
