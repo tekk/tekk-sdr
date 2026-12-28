@@ -258,15 +258,19 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
     let ifaceNum = preferredInterface;
     let bulkInEp = 1;
     let bulkOutEp = 2;
+    let isocInEp = 0;
+    let isocPacketSize = 0;
 
     if (dev.configuration) {
         if (preferredInterface === 255) {
             for (const iface of dev.configuration.interfaces) {
                 const alt = iface.alternates[0];
                 if (!alt) continue;
-                const hasIn = alt.endpoints.some((e) => e.type === 'bulk' && e.direction === 'in');
+                const hasIn = alt.endpoints.some(
+                    (e) => (e.type === 'bulk' || e.type === 'isochronous') && e.direction === 'in'
+                );
                 const hasOut = alt.endpoints.some((e) => e.type === 'bulk' && e.direction === 'out');
-                if (alt.interfaceClass === 0xff && hasIn && hasOut) {
+                if (alt.interfaceClass === 0xff && (hasIn || hasOut)) {
                     ifaceNum = iface.interfaceNumber;
                     break;
                 }
@@ -281,7 +285,7 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
         } catch (err) {
             throw new Error(
                 `Unable to claim USB interface ${ifaceNum}: ${err.message || err}. ` +
-                `On Linux, ensure udev rules grant user access and kernel DVB driver is unloaded (sudo rmmod dvb_usb_rtl28xxu).`
+                `On Linux, ensure udev rules grant user access and kernel DVB/SDR drivers are unloaded.`
             );
         }
 
@@ -294,12 +298,19 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
         if (activeAlt && activeAlt.endpoints) {
             const epIn = activeAlt.endpoints.find((e) => e.type === 'bulk' && e.direction === 'in');
             const epOut = activeAlt.endpoints.find((e) => e.type === 'bulk' && e.direction === 'out');
+            const epIsoc = activeAlt.endpoints.find(
+                (e) => e.type === 'isochronous' && e.direction === 'in'
+            );
             if (epIn) bulkInEp = epIn.endpointNumber;
             if (epOut) bulkOutEp = epOut.endpointNumber;
+            if (epIsoc) {
+                isocInEp = epIsoc.endpointNumber;
+                isocPacketSize = epIsoc.packetSize || 3072;
+            }
         }
     }
 
-    return JSON.stringify({ interfaceNumber: ifaceNum, bulkInEp, bulkOutEp });
+    return JSON.stringify({ interfaceNumber: ifaceNum, bulkInEp, bulkOutEp, isocInEp, isocPacketSize });
 }
 
 export async function js_webusb_control_in(devId, requestType, recipient, request, value, index, length) {
@@ -386,6 +397,65 @@ export function js_webusb_start_bulk_stream(devId, endpointNumber, transferSize,
     }
 }
 
+export function js_webusb_start_isoc_stream(devId, endpointNumber, packetSize, numPackets, numUrbs, onChunk, onError) {
+    js_webusb_stop_bulk_stream(devId);
+    const dev = usbDevices.get(devId);
+    if (!dev) {
+        onError('USB device disconnected');
+        return;
+    }
+    if (typeof dev.isochronousTransferIn !== 'function') {
+        onError('WebUSB isochronousTransferIn is not supported here; switch Transfer Mode to Bulk.');
+        return;
+    }
+    const state = { active: true };
+    usbStreams.set(devId, state);
+    const pktLen = Math.max(512, packetSize | 0);
+    const pktCount = Math.max(4, Math.min(numPackets | 0, 128));
+    const lengths = new Array(pktCount).fill(pktLen);
+
+    const pumpOneIsocUrb = async () => {
+        while (state.active && dev.opened) {
+            try {
+                const res = await dev.isochronousTransferIn(endpointNumber, lengths);
+                if (!state.active) break;
+                if (!res || !res.packets) continue;
+                let total = 0;
+                for (const p of res.packets) {
+                    if (p.status === 'ok' && p.data && p.data.byteLength > 0) {
+                        total += p.data.byteLength;
+                    }
+                }
+                if (total > 0) {
+                    const merged = new Uint8Array(total);
+                    let off = 0;
+                    for (const p of res.packets) {
+                        if (p.status === 'ok' && p.data && p.data.byteLength > 0) {
+                            merged.set(
+                                new Uint8Array(p.data.buffer, p.data.byteOffset, p.data.byteLength),
+                                off
+                            );
+                            off += p.data.byteLength;
+                        }
+                    }
+                    onChunk(merged);
+                }
+            } catch (err) {
+                if (state.active) {
+                    state.active = false;
+                    onError(String(err?.message || err));
+                }
+                break;
+            }
+        }
+    };
+
+    const count = Math.max(1, Math.min(numUrbs | 0, 8));
+    for (let i = 0; i < count; i++) {
+        pumpOneIsocUrb();
+    }
+}
+
 export function js_webusb_stop_bulk_stream(devId) {
     const st = usbStreams.get(devId);
     if (st) {
@@ -417,6 +487,159 @@ export async function js_webusb_disconnect(devId) {
         }
     } catch (_) {}
     console.info('[TekkSDR WebUSB] Disconnected USB device id=' + devId);
+}
+
+export async function js_fetch_binary_asset(url) {
+    const r = await fetch(url, { cache: 'force-cache' });
+    if (!r.ok) {
+        throw new Error(`Failed to load firmware image ${url} (HTTP ${r.status})`);
+    }
+    const buf = await r.arrayBuffer();
+    return new Uint8Array(buf);
+}
+
+// ---------------- WebHID (FUNcube Dongle Pro / Pro+) & Raw Stereo USB Audio IQ ----------------
+
+let fcdHidDevice = null;
+let audioIqCapture = {
+    ctx: null,
+    stream: null,
+    source: null,
+    proc: null,
+    muteGain: null,
+    active: false,
+};
+
+export function js_webhid_supported() {
+    return Boolean(globalThis.navigator && globalThis.navigator.hid);
+}
+
+export async function js_webhid_pair_funcube() {
+    if (!js_webhid_supported()) {
+        throw new Error('WebHID is not available in this browser (use Chromium/Chrome/Edge over HTTPS or localhost).');
+    }
+    const devs = await navigator.hid.requestDevice({
+        filters: [
+            { vendorId: 0x04d8, productId: 0xfb56 }, // FUNcube Dongle Pro
+            { vendorId: 0x04d8, productId: 0xfb31 }, // FUNcube Dongle Pro+
+        ],
+    });
+    if (!devs || devs.length === 0) {
+        throw new Error('No FUNcube HID device selected');
+    }
+    fcdHidDevice = devs[0];
+    if (!fcdHidDevice.opened) {
+        await fcdHidDevice.open();
+    }
+    return fcdHidDevice.productName || 'FUNcube Dongle';
+}
+
+export async function js_webhid_fcd_send(reportBytes) {
+    if (!fcdHidDevice && js_webhid_supported()) {
+        try {
+            const granted = await navigator.hid.getDevices();
+            const found = granted.find(
+                (d) => d.vendorId === 0x04d8 && (d.productId === 0xfb56 || d.productId === 0xfb31)
+            );
+            if (found) fcdHidDevice = found;
+        } catch (_) {}
+    }
+    if (!fcdHidDevice) return false;
+    if (!fcdHidDevice.opened) {
+        await fcdHidDevice.open();
+    }
+    await fcdHidDevice.sendReport(0, reportBytes);
+    return true;
+}
+
+export async function js_audio_iq_list_inputs() {
+    if (!globalThis.navigator?.mediaDevices?.enumerateDevices) {
+        return JSON.stringify([]);
+    }
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const inputs = devs
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, idx) => ({
+            id: d.deviceId || '',
+            label: d.label || `Audio Input #${idx + 1}`,
+        }));
+    return JSON.stringify(inputs);
+}
+
+export function js_audio_iq_stop() {
+    audioIqCapture.active = false;
+    try { if (audioIqCapture.proc) audioIqCapture.proc.disconnect(); } catch (_) {}
+    try { if (audioIqCapture.source) audioIqCapture.source.disconnect(); } catch (_) {}
+    try { if (audioIqCapture.muteGain) audioIqCapture.muteGain.disconnect(); } catch (_) {}
+    if (audioIqCapture.stream) {
+        for (const t of audioIqCapture.stream.getTracks()) {
+            try { t.stop(); } catch (_) {}
+        }
+    }
+    if (audioIqCapture.ctx) {
+        try { audioIqCapture.ctx.close(); } catch (_) {}
+    }
+    audioIqCapture = { ctx: null, stream: null, source: null, proc: null, muteGain: null, active: false };
+}
+
+export async function js_audio_iq_start(deviceId, sampleRate, onChunk, onError) {
+    js_audio_iq_stop();
+    if (!globalThis.navigator?.mediaDevices?.getUserMedia) {
+        throw new Error('navigator.mediaDevices.getUserMedia is not available in this browser.');
+    }
+    const audioConstraints = {
+        channelCount: { ideal: 2 },
+        sampleRate: { ideal: sampleRate },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+    };
+    if (deviceId && deviceId !== 'default' && deviceId.length > 0) {
+        audioConstraints.deviceId = { exact: deviceId };
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    const ctx = new AudioCtx({ sampleRate, latencyHint: 'interactive' });
+    if (ctx.state === 'suspended') {
+        try { await ctx.resume(); } catch (_) {}
+    }
+    const source = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 2, 2);
+    const muteGain = ctx.createGain();
+    muteGain.gain.value = 0.0;
+
+    audioIqCapture = { ctx, stream, source, proc, muteGain, active: true };
+
+    proc.onaudioprocess = (ev) => {
+        if (!audioIqCapture.active) return;
+        try {
+            const inBuf = ev.inputBuffer;
+            const ch0 = inBuf.getChannelData(0);
+            const ch1 = inBuf.numberOfChannels > 1 ? inBuf.getChannelData(1) : ch0;
+            const n = ch0.length;
+            const interleaved = new Float32Array(n * 2);
+            for (let i = 0; i < n; i++) {
+                interleaved[i * 2] = ch0[i];
+                interleaved[i * 2 + 1] = ch1[i];
+            }
+            onChunk(new Uint8Array(interleaved.buffer));
+        } catch (e) {
+            if (audioIqCapture.active) {
+                audioIqCapture.active = false;
+                onError(String(e?.message || e));
+            }
+        }
+    };
+
+    source.connect(proc);
+    proc.connect(muteGain);
+    muteGain.connect(ctx.destination);
+
+    const track = stream.getAudioTracks()[0];
+    return JSON.stringify({
+        sampleRate: Math.round(ctx.sampleRate || sampleRate),
+        label: (track && track.label) ? track.label : 'USB Stereo Audio IQ',
+    });
 }
 
 // ---------------- Network (Chrome Local Network Access + Browser WebSocket IQ) ----------------
@@ -958,11 +1181,38 @@ export async function js_fetch_local_rf_context() {
             on_chunk: &js_sys::Function,
             on_error: &js_sys::Function,
         );
+        pub fn js_webusb_start_isoc_stream(
+            dev_id: u32,
+            endpoint_number: u8,
+            packet_size: u32,
+            num_packets: u32,
+            num_urbs: u32,
+            on_chunk: &js_sys::Function,
+            on_error: &js_sys::Function,
+        );
         pub fn js_webusb_stop_bulk_stream(dev_id: u32);
         #[wasm_bindgen(catch)]
         pub async fn js_webusb_close(dev_id: u32) -> Result<(), JsValue>;
         #[wasm_bindgen(catch)]
         pub async fn js_webusb_disconnect(dev_id: u32) -> Result<(), JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn js_fetch_binary_asset(url: &str) -> Result<JsValue, JsValue>;
+
+        pub fn js_webhid_supported() -> bool;
+        #[wasm_bindgen(catch)]
+        pub async fn js_webhid_pair_funcube() -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn js_webhid_fcd_send(report_bytes: &[u8]) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn js_audio_iq_list_inputs() -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn js_audio_iq_start(
+            device_id: &str,
+            sample_rate: u32,
+            on_chunk: &js_sys::Function,
+            on_error: &js_sys::Function,
+        ) -> Result<JsValue, JsValue>;
+        pub fn js_audio_iq_stop();
 
         #[wasm_bindgen(catch)]
         pub async fn js_lna_query_permissions() -> Result<JsValue, JsValue>;
@@ -1013,6 +1263,9 @@ mod native_stub {
     }
     pub fn js_audio_push_interleaved(_samples: &[f32]) {}
     pub fn js_webusb_supported() -> bool {
+        false
+    }
+    pub fn js_webhid_supported() -> bool {
         false
     }
     pub fn js_download_file(_filename: &str, _mime_type: &str, _bytes: &[u8]) {}

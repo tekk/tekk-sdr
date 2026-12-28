@@ -135,9 +135,15 @@ impl WebHandle {
         use hardware::SourceKind;
         let kind = match source_key {
             "rtlsdr_usb" => Some(SourceKind::RtlSdrUsb),
-            "hackrf_usb" => Some(SourceKind::HackRfUsb),
+            "rx888_usb" => Some(SourceKind::Rx888Usb),
+            "sdrplay_usb" => Some(SourceKind::SdrplayUsb),
             "airspy_usb" => Some(SourceKind::AirspyUsb),
+            "airspyhf_usb" => Some(SourceKind::AirspyHfUsb),
+            "hackrf_usb" => Some(SourceKind::HackRfUsb),
             "pluto_usb" => Some(SourceKind::PlutoSdrUsb),
+            "bladerf_usb" => Some(SourceKind::BladeRfUsb),
+            "limesdr_usb" => Some(SourceKind::LimeSdrUsb),
+            "funcube_usb" => Some(SourceKind::FuncubeAudioUsb),
             "websocket_iq" => Some(SourceKind::WebSocketIq),
             _ => None,
         };

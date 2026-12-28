@@ -16,20 +16,32 @@ use webusb::UsbDeviceInfo;
 pub enum SourceKind {
     #[default]
     RtlSdrUsb,
-    HackRfUsb,
+    Rx888Usb,
+    SdrplayUsb,
     AirspyUsb,
+    AirspyHfUsb,
+    HackRfUsb,
     PlutoSdrUsb,
+    BladeRfUsb,
+    LimeSdrUsb,
+    FuncubeAudioUsb,
     WebSocketIq,
     #[serde(other)]
     LegacyRemoved,
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 5] = [
+    pub const ALL: [SourceKind; 11] = [
         SourceKind::RtlSdrUsb,
-        SourceKind::HackRfUsb,
+        SourceKind::Rx888Usb,
+        SourceKind::SdrplayUsb,
         SourceKind::AirspyUsb,
+        SourceKind::AirspyHfUsb,
+        SourceKind::HackRfUsb,
         SourceKind::PlutoSdrUsb,
+        SourceKind::BladeRfUsb,
+        SourceKind::LimeSdrUsb,
+        SourceKind::FuncubeAudioUsb,
         SourceKind::WebSocketIq,
     ];
 
@@ -40,12 +52,31 @@ impl SourceKind {
         }
     }
 
+    pub fn default_sample_rate_hz(self) -> u32 {
+        match self.sanitize() {
+            SourceKind::RtlSdrUsb | SourceKind::PlutoSdrUsb => 2_400_000,
+            SourceKind::Rx888Usb | SourceKind::SdrplayUsb | SourceKind::WebSocketIq => 2_000_000,
+            SourceKind::AirspyUsb => 3_000_000,
+            SourceKind::AirspyHfUsb => 768_000,
+            SourceKind::HackRfUsb => 8_000_000,
+            SourceKind::BladeRfUsb | SourceKind::LimeSdrUsb => 4_000_000,
+            SourceKind::FuncubeAudioUsb => 192_000,
+            SourceKind::LegacyRemoved => 2_400_000,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self.sanitize() {
             SourceKind::RtlSdrUsb => "RTL-SDR (WebUSB)",
-            SourceKind::HackRfUsb => "HackRF One (WebUSB)",
+            SourceKind::Rx888Usb => "RX-888 / MkII / SDDC (WebUSB)",
+            SourceKind::SdrplayUsb => "SDRplay RSP / Mirics (WebUSB)",
             SourceKind::AirspyUsb => "Airspy R2 / Mini (WebUSB)",
+            SourceKind::AirspyHfUsb => "Airspy HF+ / Discovery (WebUSB)",
+            SourceKind::HackRfUsb => "HackRF One (WebUSB)",
             SourceKind::PlutoSdrUsb => "ADALM-Pluto (WebUSB)",
+            SourceKind::BladeRfUsb => "Nuand bladeRF 1.0 / 2.0 (WebUSB)",
+            SourceKind::LimeSdrUsb => "LimeSDR USB / Mini (WebUSB)",
+            SourceKind::FuncubeAudioUsb => "FUNcube / USB Audio IQ (WebHID)",
             SourceKind::WebSocketIq => "WebSocket IQ (ws:// / wss://)",
             SourceKind::LegacyRemoved => "RTL-SDR (WebUSB)",
         }
@@ -54,9 +85,15 @@ impl SourceKind {
     pub fn short_badge(self) -> &'static str {
         match self.sanitize() {
             SourceKind::RtlSdrUsb => "USB: RTL-SDR",
-            SourceKind::HackRfUsb => "USB: HackRF",
+            SourceKind::Rx888Usb => "USB: RX-888",
+            SourceKind::SdrplayUsb => "USB: SDRplay",
             SourceKind::AirspyUsb => "USB: Airspy",
+            SourceKind::AirspyHfUsb => "USB: Airspy HF+",
+            SourceKind::HackRfUsb => "USB: HackRF",
             SourceKind::PlutoSdrUsb => "USB: PlutoSDR",
+            SourceKind::BladeRfUsb => "USB: bladeRF",
+            SourceKind::LimeSdrUsb => "USB: LimeSDR",
+            SourceKind::FuncubeAudioUsb => "USB: Audio IQ",
             SourceKind::WebSocketIq => "NET: WebSocket",
             SourceKind::LegacyRemoved => "USB: RTL-SDR",
         }
@@ -66,18 +103,32 @@ impl SourceKind {
         matches!(
             self.sanitize(),
             SourceKind::RtlSdrUsb
-                | SourceKind::HackRfUsb
+                | SourceKind::Rx888Usb
+                | SourceKind::SdrplayUsb
                 | SourceKind::AirspyUsb
+                | SourceKind::AirspyHfUsb
+                | SourceKind::HackRfUsb
                 | SourceKind::PlutoSdrUsb
+                | SourceKind::BladeRfUsb
+                | SourceKind::LimeSdrUsb
         )
+    }
+
+    pub fn is_funcube_audio(self) -> bool {
+        self.sanitize() == SourceKind::FuncubeAudioUsb
     }
 
     pub fn usb_filters_json(self) -> &'static str {
         match self.sanitize() {
             SourceKind::RtlSdrUsb => webusb::rtlsdr::FILTERS_JSON,
-            SourceKind::HackRfUsb => webusb::hackrf::FILTERS_JSON,
+            SourceKind::Rx888Usb => webusb::rx888::FILTERS_JSON,
+            SourceKind::SdrplayUsb => webusb::sdrplay::FILTERS_JSON,
             SourceKind::AirspyUsb => webusb::airspy::FILTERS_JSON,
+            SourceKind::AirspyHfUsb => webusb::airspyhf::FILTERS_JSON,
+            SourceKind::HackRfUsb => webusb::hackrf::FILTERS_JSON,
             SourceKind::PlutoSdrUsb => webusb::plutosdr::FILTERS_JSON,
+            SourceKind::BladeRfUsb => webusb::bladerf::FILTERS_JSON,
+            SourceKind::LimeSdrUsb => webusb::limesdr::FILTERS_JSON,
             _ => "[]",
         }
     }
@@ -85,14 +136,33 @@ impl SourceKind {
     pub fn matches_usb_device(self, dev: &UsbDeviceInfo) -> bool {
         match self.sanitize() {
             SourceKind::RtlSdrUsb => webusb::rtlsdr::matches_vid_pid(dev.vendor_id, dev.product_id),
-            SourceKind::HackRfUsb => webusb::hackrf::matches_vid_pid(dev.vendor_id, dev.product_id),
+            SourceKind::Rx888Usb => webusb::rx888::matches_vid_pid(dev.vendor_id, dev.product_id),
+            SourceKind::SdrplayUsb => {
+                webusb::sdrplay::matches_vid_pid(dev.vendor_id, dev.product_id)
+            }
             SourceKind::AirspyUsb => webusb::airspy::matches_vid_pid(dev.vendor_id, dev.product_id),
+            SourceKind::AirspyHfUsb => {
+                webusb::airspyhf::matches_vid_pid(dev.vendor_id, dev.product_id)
+            }
+            SourceKind::HackRfUsb => webusb::hackrf::matches_vid_pid(dev.vendor_id, dev.product_id),
             SourceKind::PlutoSdrUsb => {
                 webusb::plutosdr::matches_vid_pid(dev.vendor_id, dev.product_id)
+            }
+            SourceKind::BladeRfUsb => {
+                webusb::bladerf::matches_vid_pid(dev.vendor_id, dev.product_id)
+            }
+            SourceKind::LimeSdrUsb => {
+                webusb::limesdr::matches_vid_pid(dev.vendor_id, dev.product_id)
             }
             _ => false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioIqInputInfo {
+    pub id: String,
+    pub label: String,
 }
 
 fn default_ws_url() -> String {
@@ -134,6 +204,44 @@ pub struct SourceSettings {
     // ADALM-Pluto (WebUSB)
     pub pluto_agc: bool,
     pub pluto_gain_db: i32,
+
+    // RX-888 / MkII / MkIII / SDDC (WebUSB)
+    pub rx888_hf_att_db: f32,
+    pub rx888_if_gain_idx: u8,
+    pub rx888_vhf_lna_idx: u8,
+    pub rx888_dither: bool,
+    pub rx888_randomizer: bool,
+    pub rx888_pga: bool,
+
+    // SDRplay RSP / Mirics MSi2500 (WebUSB)
+    pub sdrplay_gain_db: i32,
+    pub sdrplay_lna_enable: bool,
+    pub sdrplay_antenna_port: u8,
+    pub sdrplay_fm_dab_notch: bool,
+    pub sdrplay_prefer_isoc: bool,
+
+    // Airspy HF+ / Discovery (WebUSB)
+    pub airspyhf_agc: bool,
+    pub airspyhf_agc_high: bool,
+    pub airspyhf_preamp: bool,
+    pub airspyhf_att_db: u8,
+
+    // Nuand bladeRF 1.0 / 2.0 micro (WebUSB)
+    pub bladerf_agc: bool,
+    pub bladerf_gain_db: i32,
+
+    // LimeSDR USB / Mini (WebUSB)
+    pub limesdr_gain_db: u8,
+    pub limesdr_lna_path: u8,
+    pub limesdr_12bit_compressed: bool,
+
+    // FUNcube Dongle Pro / Pro+ & Stereo USB Audio IQ (WebHID + WebAudio)
+    pub funcube_device_id: String,
+    pub funcube_lna_enable: bool,
+    pub funcube_mixer_enable: bool,
+    pub funcube_if_gain_db: u8,
+    pub funcube_swap_iq: bool,
+    pub funcube_software_gain_db: f32,
 
     // Browser-native WebSocket IQ (ws:// via Local Network Access, or wss://)
     #[serde(default = "default_ws_url")]
@@ -190,6 +298,38 @@ impl Default for SourceSettings {
             pluto_agc: true,
             pluto_gain_db: 40,
 
+            rx888_hf_att_db: 10.0,
+            rx888_if_gain_idx: 24,
+            rx888_vhf_lna_idx: 14,
+            rx888_dither: false,
+            rx888_randomizer: true,
+            rx888_pga: false,
+
+            sdrplay_gain_db: 48,
+            sdrplay_lna_enable: true,
+            sdrplay_antenna_port: 0,
+            sdrplay_fm_dab_notch: false,
+            sdrplay_prefer_isoc: false,
+
+            airspyhf_agc: true,
+            airspyhf_agc_high: false,
+            airspyhf_preamp: false,
+            airspyhf_att_db: 0,
+
+            bladerf_agc: true,
+            bladerf_gain_db: 36,
+
+            limesdr_gain_db: 44,
+            limesdr_lna_path: 0,
+            limesdr_12bit_compressed: true,
+
+            funcube_device_id: String::new(),
+            funcube_lna_enable: true,
+            funcube_mixer_enable: true,
+            funcube_if_gain_db: 12,
+            funcube_swap_iq: false,
+            funcube_software_gain_db: 0.0,
+
             ws_url: default_ws_url(),
             ws_format: WsIqFormat::Cs16Le,
             ws_json_control: true,
@@ -211,6 +351,8 @@ pub struct SharedHardwareState {
     pub last_error: Option<String>,
     pub paired_usb_devices: Vec<UsbDeviceInfo>,
     pub selected_usb_id: Option<u32>,
+    pub audio_iq_inputs: Vec<AudioIqInputInfo>,
+    pub funcube_hid_label: Option<String>,
     pub local_network_perm: LocalNetworkPermState,
     pub loopback_network_perm: LocalNetworkPermState,
     pub origin_is_public: bool,
@@ -233,6 +375,8 @@ impl Default for SharedHardwareState {
             last_error: None,
             paired_usb_devices: Vec::new(),
             selected_usb_id: None,
+            audio_iq_inputs: Vec::new(),
+            funcube_hid_label: None,
             local_network_perm: LocalNetworkPermState::Unknown,
             loopback_network_perm: LocalNetworkPermState::Unknown,
             origin_is_public: false,
@@ -285,6 +429,7 @@ impl HardwareController {
             shared: Rc::new(RefCell::new(SharedHardwareState::default())),
         };
         ctrl.refresh_paired_usb();
+        ctrl.refresh_audio_iq_inputs();
         ctrl.refresh_lna_permissions();
         ctrl
     }
@@ -387,6 +532,48 @@ impl HardwareController {
                         st.selected_usb_id = list.first().map(|d| d.id);
                     }
                     st.paired_usb_devices = list;
+                }
+            });
+        }
+    }
+
+    pub fn refresh_audio_iq_inputs(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let shared = self.shared.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(val) = js_bridge::js_audio_iq_list_inputs().await {
+                    if let Some(json) = val.as_string() {
+                        if let Ok(list) = serde_json::from_str::<Vec<AudioIqInputInfo>>(&json) {
+                            shared.borrow_mut().audio_iq_inputs = list;
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn pair_funcube_hid(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let shared = self.shared.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                match js_bridge::js_webhid_pair_funcube().await {
+                    Ok(val) => {
+                        let name = val
+                            .as_string()
+                            .unwrap_or_else(|| "FUNcube Dongle".to_string());
+                        let mut st = shared.borrow_mut();
+                        st.last_error = None;
+                        st.status_message = format!("Paired {name} (WebHID)");
+                        st.funcube_hid_label = Some(name);
+                    }
+                    Err(e) => {
+                        let msg = js_bridge::format_js_err(e);
+                        if !msg.contains("No FUNcube") && !msg.contains("NotFoundError") {
+                            shared.borrow_mut().last_error = Some(msg);
+                        }
+                    }
                 }
             });
         }
@@ -529,6 +716,14 @@ impl HardwareController {
                         ctx.clone(),
                     )
                     .await
+                } else if settings.kind.is_funcube_audio() {
+                    wasm_runners::run_funcube_audio_session(
+                        shared.clone(),
+                        settings,
+                        center_freq_hz,
+                        ctx.clone(),
+                    )
+                    .await
                 } else {
                     wasm_runners::run_network_session(
                         shared.clone(),
@@ -577,10 +772,10 @@ mod wasm_runners {
         js_bridge, network, webusb, LiveCommand, SharedHardwareState, SourceKind, SourceSettings,
     };
 
-    async fn resolve_usb_device_id(
+    async fn resolve_usb_device(
         shared: &Rc<RefCell<SharedHardwareState>>,
         kind: SourceKind,
-    ) -> Result<u32, String> {
+    ) -> Result<webusb::UsbDeviceInfo, String> {
         // Refresh already-granted WebUSB devices first so previously paired dongles work immediately
         if let Ok(list) = webusb::io::list_paired().await {
             let mut st = shared.borrow_mut();
@@ -593,12 +788,12 @@ mod wasm_runners {
         {
             let st = shared.borrow();
             if let Some(sel) = st.selected_usb_id {
-                if st
+                if let Some(found) = st
                     .paired_usb_devices
                     .iter()
-                    .any(|d| d.id == sel && kind.matches_usb_device(d))
+                    .find(|d| d.id == sel && kind.matches_usb_device(d))
                 {
-                    return Ok(sel);
+                    return Ok(found.clone());
                 }
             }
             if let Some(matching) = st
@@ -606,7 +801,7 @@ mod wasm_runners {
                 .iter()
                 .find(|d| kind.matches_usb_device(d))
             {
-                return Ok(matching.id);
+                return Ok(matching.clone());
             }
         }
         match webusb::io::request_device(kind.usb_filters_json()).await {
@@ -615,9 +810,9 @@ mod wasm_runners {
                 let mut st = shared.borrow_mut();
                 st.selected_usb_id = Some(id);
                 if !st.paired_usb_devices.iter().any(|d| d.id == id) {
-                    st.paired_usb_devices.push(dev);
+                    st.paired_usb_devices.push(dev.clone());
                 }
-                Ok(id)
+                Ok(dev)
             }
             Err(err) => {
                 if err.contains("No device selected") || err.contains("NotFoundError") {
@@ -635,7 +830,10 @@ mod wasm_runners {
         initial_freq_hz: u64,
         ctx: egui::Context,
     ) -> Result<(), String> {
-        let dev_id = resolve_usb_device_id(&shared, settings.kind).await?;
+        let dev_info = resolve_usb_device(&shared, settings.kind).await?;
+        let dev_id = dev_info.id;
+        let vid = dev_info.vendor_id;
+        let pid = dev_info.product_id;
 
         match settings.kind {
             SourceKind::RtlSdrUsb => {
@@ -935,8 +1133,786 @@ mod wasm_runners {
                 Ok(())
             }
 
+            SourceKind::Rx888Usb => {
+                let mut dev = webusb::rx888::driver::Rx888Usb::open(
+                    dev_id,
+                    vid,
+                    pid,
+                    settings.sample_rate_hz,
+                )
+                .await?;
+                let nco_hz = dev.set_center_freq(initial_freq_hz).await?;
+                let mut active_cfg = settings.clone();
+                dev.update_gains_and_gpio(
+                    active_cfg.rx888_hf_att_db,
+                    active_cfg.rx888_if_gain_idx,
+                    active_cfg.rx888_vhf_lna_idx,
+                    active_cfg.rx888_dither,
+                    active_cfg.rx888_randomizer,
+                    active_cfg.rx888_pga,
+                    active_cfg.bias_tee,
+                )
+                .await?;
+                dev.start_stream().await?;
+
+                let ddc = Rc::new(RefCell::new(webusb::rx888::Rx888RealToIqDdc::new(
+                    dev.adc_rate_hz,
+                    settings.sample_rate_hz,
+                    nco_hz,
+                    active_cfg.rx888_randomizer,
+                )));
+
+                {
+                    let mut st = shared.borrow_mut();
+                    st.connecting = false;
+                    st.running = true;
+                    st.active_transport_label = format!(
+                        "WebUSB FX3 ({} - {} MS/s ADC)",
+                        dev.model.name(),
+                        dev.adc_rate_hz / 1_000_000
+                    );
+                    st.status_message = format!("Streaming {} via WebUSB", dev.model.name());
+                }
+                ctx.request_repaint();
+
+                let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+                let shared_cb = shared.clone();
+                let ctx_cb = ctx.clone();
+                let ddc_cb = ddc.clone();
+                let on_usb_chunk =
+                    Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
+                        let bytes = arr.to_vec();
+                        if !bytes.is_empty() {
+                            let mut iq = Vec::new();
+                            ddc_cb.borrow_mut().process_i16_le_bytes(&bytes, &mut iq);
+                            if !iq.is_empty() {
+                                shared_cb.borrow_mut().push_iq(iq, bytes.len());
+                                ctx_cb.request_repaint();
+                            }
+                        }
+                    });
+                let err_cb = stream_err.clone();
+                let shared_err = shared.clone();
+                let ctx_err = ctx.clone();
+                let on_usb_err = Closure::<dyn FnMut(String)>::new(move |msg: String| {
+                    *err_cb.borrow_mut() = Some(msg);
+                    shared_err.borrow_mut().stop_flag = true;
+                    ctx_err.request_repaint();
+                });
+
+                // Pipeline 6 x 128 KB USB 3.0 FX3 Bulk IN transfers for 32/64 MS/s real ADC throughput
+                js_bridge::js_webusb_start_bulk_stream(
+                    dev.dev_id,
+                    dev.bulk_in_ep,
+                    131_072,
+                    6,
+                    on_usb_chunk.as_ref().unchecked_ref(),
+                    on_usb_err.as_ref().unchecked_ref(),
+                );
+
+                loop {
+                    let cmds: Vec<LiveCommand> = {
+                        let mut st = shared.borrow_mut();
+                        if st.stop_flag {
+                            break;
+                        }
+                        st.live_commands.drain(..).collect()
+                    };
+                    for cmd in cmds {
+                        match cmd {
+                            LiveCommand::SetCenterFreq(f) => {
+                                let prev_vhf = dev.vhf_mode;
+                                if let Ok(new_nco) = dev.set_center_freq(f).await {
+                                    ddc.borrow_mut().set_nco_freq(new_nco);
+                                    if dev.vhf_mode != prev_vhf {
+                                        let _ = dev
+                                            .update_gains_and_gpio(
+                                                active_cfg.rx888_hf_att_db,
+                                                active_cfg.rx888_if_gain_idx,
+                                                active_cfg.rx888_vhf_lna_idx,
+                                                active_cfg.rx888_dither,
+                                                active_cfg.rx888_randomizer,
+                                                active_cfg.rx888_pga,
+                                                active_cfg.bias_tee,
+                                            )
+                                            .await;
+                                    }
+                                }
+                            }
+                            LiveCommand::UpdateGains(s) => {
+                                active_cfg = s;
+                                ddc.borrow_mut()
+                                    .set_derandomize(active_cfg.rx888_randomizer);
+                                let _ = dev
+                                    .update_gains_and_gpio(
+                                        active_cfg.rx888_hf_att_db,
+                                        active_cfg.rx888_if_gain_idx,
+                                        active_cfg.rx888_vhf_lna_idx,
+                                        active_cfg.rx888_dither,
+                                        active_cfg.rx888_randomizer,
+                                        active_cfg.rx888_pga,
+                                        active_cfg.bias_tee,
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                    sleep_ms(20).await;
+                }
+
+                js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                drop(on_usb_chunk);
+                drop(on_usb_err);
+                let _ = dev.stop_stream().await;
+                if active_cfg.bias_tee {
+                    let _ = dev
+                        .update_gains_and_gpio(
+                            active_cfg.rx888_hf_att_db,
+                            active_cfg.rx888_if_gain_idx,
+                            active_cfg.rx888_vhf_lna_idx,
+                            active_cfg.rx888_dither,
+                            active_cfg.rx888_randomizer,
+                            active_cfg.rx888_pga,
+                            false,
+                        )
+                        .await;
+                }
+                webusb::io::close(dev_id).await;
+                if let Some(e) = stream_err.borrow_mut().take() {
+                    return Err(e);
+                }
+                Ok(())
+            }
+
+            SourceKind::SdrplayUsb => {
+                let mut dev = webusb::sdrplay::driver::SdrplayUsb::open(
+                    dev_id,
+                    vid,
+                    pid,
+                    settings.sdrplay_prefer_isoc,
+                )
+                .await?;
+                dev.set_sample_rate(settings.sample_rate_hz).await?;
+                let mut cur_freq = initial_freq_hz;
+                let mut active_cfg = settings.clone();
+                dev.set_center_freq(
+                    cur_freq,
+                    active_cfg.sdrplay_antenna_port,
+                    active_cfg.bias_tee,
+                )
+                .await?;
+                dev.set_gains_and_notches(
+                    active_cfg.sdrplay_gain_db,
+                    active_cfg.sdrplay_lna_enable,
+                    active_cfg.sdrplay_fm_dab_notch,
+                    active_cfg.bias_tee,
+                )
+                .await?;
+                dev.start_stream().await?;
+
+                let pkt_fmt = dev.format;
+                let mode_str = if dev.use_isoc { "Isochronous" } else { "Bulk" };
+                {
+                    let mut st = shared.borrow_mut();
+                    st.connecting = false;
+                    st.running = true;
+                    st.active_transport_label =
+                        format!("WebUSB {mode_str} ({})", dev.model_name);
+                    st.status_message = format!("Streaming {} via WebUSB", dev.model_name);
+                }
+                ctx.request_repaint();
+
+                let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+                let shared_cb = shared.clone();
+                let ctx_cb = ctx.clone();
+                let mut rem = Vec::<u8>::new();
+                let on_usb_chunk =
+                    Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
+                        let incoming = arr.to_vec();
+                        if incoming.is_empty() {
+                            return;
+                        }
+                        let raw_len = incoming.len();
+                        let buf: &[u8] = if rem.is_empty() && incoming.len() % 1024 == 0 {
+                            &incoming
+                        } else {
+                            rem.extend_from_slice(&incoming);
+                            &rem
+                        };
+                        let aligned = (buf.len() / 1024) * 1024;
+                        if aligned > 0 {
+                            let mut iq = Vec::new();
+                            webusb::sdrplay::unpack_msi2500_packets(&buf[..aligned], pkt_fmt, &mut iq);
+                            if !iq.is_empty() {
+                                shared_cb.borrow_mut().push_iq(iq, raw_len);
+                                ctx_cb.request_repaint();
+                            }
+                        }
+                        if !rem.is_empty() && aligned > 0 {
+                            rem.drain(..aligned);
+                        }
+                    });
+                let err_cb = stream_err.clone();
+                let shared_err = shared.clone();
+                let ctx_err = ctx.clone();
+                let on_usb_err = Closure::<dyn FnMut(String)>::new(move |msg: String| {
+                    *err_cb.borrow_mut() = Some(msg);
+                    shared_err.borrow_mut().stop_flag = true;
+                    ctx_err.request_repaint();
+                });
+
+                if dev.use_isoc {
+                    js_bridge::js_webusb_start_isoc_stream(
+                        dev.dev_id,
+                        dev.isoc_in_ep,
+                        dev.isoc_packet_size,
+                        24,
+                        4,
+                        on_usb_chunk.as_ref().unchecked_ref(),
+                        on_usb_err.as_ref().unchecked_ref(),
+                    );
+                } else {
+                    js_bridge::js_webusb_start_bulk_stream(
+                        dev.dev_id,
+                        dev.bulk_in_ep,
+                        16_384,
+                        6,
+                        on_usb_chunk.as_ref().unchecked_ref(),
+                        on_usb_err.as_ref().unchecked_ref(),
+                    );
+                }
+
+                loop {
+                    let cmds: Vec<LiveCommand> = {
+                        let mut st = shared.borrow_mut();
+                        if st.stop_flag {
+                            break;
+                        }
+                        st.live_commands.drain(..).collect()
+                    };
+                    for cmd in cmds {
+                        match cmd {
+                            LiveCommand::SetCenterFreq(f) => {
+                                cur_freq = f;
+                                let _ = dev
+                                    .set_center_freq(
+                                        cur_freq,
+                                        active_cfg.sdrplay_antenna_port,
+                                        active_cfg.bias_tee,
+                                    )
+                                    .await;
+                            }
+                            LiveCommand::UpdateGains(s) => {
+                                let port_changed =
+                                    s.sdrplay_antenna_port != active_cfg.sdrplay_antenna_port;
+                                active_cfg = s;
+                                if port_changed {
+                                    let _ = dev
+                                        .set_center_freq(
+                                            cur_freq,
+                                            active_cfg.sdrplay_antenna_port,
+                                            active_cfg.bias_tee,
+                                        )
+                                        .await;
+                                }
+                                let _ = dev
+                                    .set_gains_and_notches(
+                                        active_cfg.sdrplay_gain_db,
+                                        active_cfg.sdrplay_lna_enable,
+                                        active_cfg.sdrplay_fm_dab_notch,
+                                        active_cfg.bias_tee,
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                    sleep_ms(20).await;
+                }
+
+                js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                drop(on_usb_chunk);
+                drop(on_usb_err);
+                let _ = dev.stop_stream().await;
+                webusb::io::close(dev_id).await;
+                if let Some(e) = stream_err.borrow_mut().take() {
+                    return Err(e);
+                }
+                Ok(())
+            }
+
+            SourceKind::AirspyHfUsb => {
+                let mut dev = webusb::airspyhf::driver::AirspyHfUsb::open(dev_id).await?;
+                let actual_sr = dev.set_sample_rate(settings.sample_rate_hz).await?;
+                let fine_shift = dev.set_center_freq(initial_freq_hz).await?;
+                dev.set_gains(
+                    settings.airspyhf_agc,
+                    settings.airspyhf_agc_high,
+                    settings.airspyhf_preamp,
+                    settings.airspyhf_att_db,
+                    settings.bias_tee,
+                )
+                .await?;
+                dev.set_rx_mode(true).await?;
+
+                let mut init_conv = webusb::airspyhf::AirspyHfIqConverter::default();
+                init_conv.set_fine_shift(fine_shift, actual_sr, dev.filter_gain);
+                let conv = Rc::new(RefCell::new(init_conv));
+
+                {
+                    let mut st = shared.borrow_mut();
+                    st.connecting = false;
+                    st.running = true;
+                    st.effective_sample_rate_hz = actual_sr;
+                    st.active_transport_label = format!("WebUSB Bulk ({})", dev.version);
+                    st.status_message = format!("Streaming {} via WebUSB", dev.version);
+                }
+                ctx.request_repaint();
+
+                let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+                let shared_cb = shared.clone();
+                let ctx_cb = ctx.clone();
+                let conv_cb = conv.clone();
+                let on_usb_chunk =
+                    Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
+                        let bytes = arr.to_vec();
+                        if !bytes.is_empty() {
+                            let mut iq = Vec::new();
+                            conv_cb.borrow_mut().convert_im_re_i16(&bytes, &mut iq);
+                            if !iq.is_empty() {
+                                shared_cb.borrow_mut().push_iq(iq, bytes.len());
+                                ctx_cb.request_repaint();
+                            }
+                        }
+                    });
+                let err_cb = stream_err.clone();
+                let shared_err = shared.clone();
+                let ctx_err = ctx.clone();
+                let on_usb_err = Closure::<dyn FnMut(String)>::new(move |msg: String| {
+                    *err_cb.borrow_mut() = Some(msg);
+                    shared_err.borrow_mut().stop_flag = true;
+                    ctx_err.request_repaint();
+                });
+
+                js_bridge::js_webusb_start_bulk_stream(
+                    dev.dev_id,
+                    dev.bulk_in_ep,
+                    16_384,
+                    4,
+                    on_usb_chunk.as_ref().unchecked_ref(),
+                    on_usb_err.as_ref().unchecked_ref(),
+                );
+
+                loop {
+                    let cmds: Vec<LiveCommand> = {
+                        let mut st = shared.borrow_mut();
+                        if st.stop_flag {
+                            break;
+                        }
+                        st.live_commands.drain(..).collect()
+                    };
+                    for cmd in cmds {
+                        match cmd {
+                            LiveCommand::SetCenterFreq(f) => {
+                                if let Ok(shift) = dev.set_center_freq(f).await {
+                                    conv.borrow_mut().set_fine_shift(
+                                        shift,
+                                        actual_sr,
+                                        dev.filter_gain,
+                                    );
+                                }
+                            }
+                            LiveCommand::UpdateGains(s) => {
+                                let _ = dev
+                                    .set_gains(
+                                        s.airspyhf_agc,
+                                        s.airspyhf_agc_high,
+                                        s.airspyhf_preamp,
+                                        s.airspyhf_att_db,
+                                        s.bias_tee,
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                    sleep_ms(20).await;
+                }
+
+                js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                drop(on_usb_chunk);
+                drop(on_usb_err);
+                let _ = dev.set_rx_mode(false).await;
+                webusb::io::close(dev_id).await;
+                if let Some(e) = stream_err.borrow_mut().take() {
+                    return Err(e);
+                }
+                Ok(())
+            }
+
+            SourceKind::BladeRfUsb => {
+                let dev = webusb::bladerf::driver::BladeRfUsb::open(dev_id, vid, pid).await?;
+                dev.set_sample_rate(settings.sample_rate_hz).await?;
+                dev.set_center_freq(initial_freq_hz).await?;
+                dev.set_gains_and_biastee(
+                    settings.bladerf_agc,
+                    settings.bladerf_gain_db,
+                    settings.bias_tee,
+                )
+                .await?;
+                dev.set_rx_enable(true).await?;
+
+                {
+                    let mut st = shared.borrow_mut();
+                    st.connecting = false;
+                    st.running = true;
+                    st.active_transport_label = format!("WebUSB FX3 ({})", dev.model_name);
+                    st.status_message = format!("Streaming {} via WebUSB", dev.model_name);
+                }
+                ctx.request_repaint();
+
+                let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+                let shared_cb = shared.clone();
+                let ctx_cb = ctx.clone();
+                let on_usb_chunk =
+                    Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
+                        let bytes = arr.to_vec();
+                        if !bytes.is_empty() {
+                            let mut iq = Vec::new();
+                            webusb::bladerf::convert_sc16_q11_iq(&bytes, &mut iq);
+                            if !iq.is_empty() {
+                                shared_cb.borrow_mut().push_iq(iq, bytes.len());
+                                ctx_cb.request_repaint();
+                            }
+                        }
+                    });
+                let err_cb = stream_err.clone();
+                let shared_err = shared.clone();
+                let ctx_err = ctx.clone();
+                let on_usb_err = Closure::<dyn FnMut(String)>::new(move |msg: String| {
+                    *err_cb.borrow_mut() = Some(msg);
+                    shared_err.borrow_mut().stop_flag = true;
+                    ctx_err.request_repaint();
+                });
+
+                js_bridge::js_webusb_start_bulk_stream(
+                    dev.dev_id,
+                    dev.sample_in_ep,
+                    65_536,
+                    6,
+                    on_usb_chunk.as_ref().unchecked_ref(),
+                    on_usb_err.as_ref().unchecked_ref(),
+                );
+
+                loop {
+                    let cmds: Vec<LiveCommand> = {
+                        let mut st = shared.borrow_mut();
+                        if st.stop_flag {
+                            break;
+                        }
+                        st.live_commands.drain(..).collect()
+                    };
+                    for cmd in cmds {
+                        match cmd {
+                            LiveCommand::SetCenterFreq(f) => {
+                                let _ = dev.set_center_freq(f).await;
+                            }
+                            LiveCommand::UpdateGains(s) => {
+                                let _ = dev
+                                    .set_gains_and_biastee(
+                                        s.bladerf_agc,
+                                        s.bladerf_gain_db,
+                                        s.bias_tee,
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                    sleep_ms(20).await;
+                }
+
+                js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                drop(on_usb_chunk);
+                drop(on_usb_err);
+                let _ = dev.set_rx_enable(false).await;
+                webusb::io::close(dev_id).await;
+                if let Some(e) = stream_err.borrow_mut().take() {
+                    return Err(e);
+                }
+                Ok(())
+            }
+
+            SourceKind::LimeSdrUsb => {
+                let dev = webusb::limesdr::driver::LimeSdrUsb::open(dev_id, vid, pid).await?;
+                let mut cur_freq = initial_freq_hz;
+                let mut active_cfg = settings.clone();
+                dev.configure_rx(
+                    cur_freq,
+                    active_cfg.sample_rate_hz,
+                    active_cfg.limesdr_gain_db,
+                    active_cfg.limesdr_lna_path,
+                )
+                .await?;
+                let compressed_12bit = active_cfg.limesdr_12bit_compressed;
+                dev.start_stream(compressed_12bit).await?;
+
+                {
+                    let mut st = shared.borrow_mut();
+                    st.connecting = false;
+                    st.running = true;
+                    st.active_transport_label = format!("WebUSB LMS64C ({})", dev.model_name);
+                    st.status_message = format!("Streaming {} via WebUSB", dev.model_name);
+                }
+                ctx.request_repaint();
+
+                let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+                let shared_cb = shared.clone();
+                let ctx_cb = ctx.clone();
+                let mut rem = Vec::<u8>::new();
+                let on_usb_chunk =
+                    Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
+                        let incoming = arr.to_vec();
+                        if incoming.is_empty() {
+                            return;
+                        }
+                        let raw_len = incoming.len();
+                        let buf: &[u8] = if rem.is_empty() && incoming.len() % 4096 == 0 {
+                            &incoming
+                        } else {
+                            rem.extend_from_slice(&incoming);
+                            &rem
+                        };
+                        let aligned = (buf.len() / 4096) * 4096;
+                        if aligned > 0 {
+                            let mut iq = Vec::new();
+                            webusb::limesdr::unpack_lime_fpga_packets(
+                                &buf[..aligned],
+                                compressed_12bit,
+                                &mut iq,
+                            );
+                            if !iq.is_empty() {
+                                shared_cb.borrow_mut().push_iq(iq, raw_len);
+                                ctx_cb.request_repaint();
+                            }
+                        }
+                        if !rem.is_empty() && aligned > 0 {
+                            rem.drain(..aligned);
+                        }
+                    });
+                let err_cb = stream_err.clone();
+                let shared_err = shared.clone();
+                let ctx_err = ctx.clone();
+                let on_usb_err = Closure::<dyn FnMut(String)>::new(move |msg: String| {
+                    *err_cb.borrow_mut() = Some(msg);
+                    shared_err.borrow_mut().stop_flag = true;
+                    ctx_err.request_repaint();
+                });
+
+                js_bridge::js_webusb_start_bulk_stream(
+                    dev.dev_id,
+                    dev.stream_in_ep,
+                    65_536,
+                    6,
+                    on_usb_chunk.as_ref().unchecked_ref(),
+                    on_usb_err.as_ref().unchecked_ref(),
+                );
+
+                loop {
+                    let cmds: Vec<LiveCommand> = {
+                        let mut st = shared.borrow_mut();
+                        if st.stop_flag {
+                            break;
+                        }
+                        st.live_commands.drain(..).collect()
+                    };
+                    for cmd in cmds {
+                        match cmd {
+                            LiveCommand::SetCenterFreq(f) => {
+                                cur_freq = f;
+                                let _ = dev
+                                    .configure_rx(
+                                        cur_freq,
+                                        active_cfg.sample_rate_hz,
+                                        active_cfg.limesdr_gain_db,
+                                        active_cfg.limesdr_lna_path,
+                                    )
+                                    .await;
+                            }
+                            LiveCommand::UpdateGains(s) => {
+                                active_cfg = s;
+                                let _ = dev
+                                    .configure_rx(
+                                        cur_freq,
+                                        active_cfg.sample_rate_hz,
+                                        active_cfg.limesdr_gain_db,
+                                        active_cfg.limesdr_lna_path,
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                    sleep_ms(20).await;
+                }
+
+                js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                drop(on_usb_chunk);
+                drop(on_usb_err);
+                dev.stop_stream().await;
+                webusb::io::close(dev_id).await;
+                if let Some(e) = stream_err.borrow_mut().take() {
+                    return Err(e);
+                }
+                Ok(())
+            }
+
             _ => Err("Invalid WebUSB source".into()),
         }
+    }
+
+    pub async fn run_funcube_audio_session(
+        shared: Rc<RefCell<SharedHardwareState>>,
+        settings: SourceSettings,
+        initial_freq_hz: u64,
+        ctx: egui::Context,
+    ) -> Result<(), String> {
+        use webusb::funcube::{
+            encode_fcd_freq_report, encode_fcd_u8_report, FCD_HID_CMD_SET_BIAS_TEE,
+            FCD_HID_CMD_SET_IF_GAIN1, FCD_HID_CMD_SET_LNA_GAIN, FCD_HID_CMD_SET_MIXER_GAIN,
+        };
+
+        async fn apply_fcd_hid_settings(freq_hz: Option<u64>, s: &SourceSettings) {
+            if let Some(f) = freq_hz {
+                let _ = js_bridge::js_webhid_fcd_send(&encode_fcd_freq_report(f)).await;
+            }
+            let _ = js_bridge::js_webhid_fcd_send(&encode_fcd_u8_report(
+                FCD_HID_CMD_SET_LNA_GAIN,
+                u8::from(s.funcube_lna_enable),
+            ))
+            .await;
+            let _ = js_bridge::js_webhid_fcd_send(&encode_fcd_u8_report(
+                FCD_HID_CMD_SET_MIXER_GAIN,
+                u8::from(s.funcube_mixer_enable),
+            ))
+            .await;
+            let _ = js_bridge::js_webhid_fcd_send(&encode_fcd_u8_report(
+                FCD_HID_CMD_SET_IF_GAIN1,
+                s.funcube_if_gain_db.min(59),
+            ))
+            .await;
+            let _ = js_bridge::js_webhid_fcd_send(&encode_fcd_u8_report(
+                FCD_HID_CMD_SET_BIAS_TEE,
+                u8::from(s.bias_tee),
+            ))
+            .await;
+        }
+
+        apply_fcd_hid_settings(Some(initial_freq_hz), &settings).await;
+
+        let stream_params = Rc::new(RefCell::new((
+            settings.funcube_swap_iq,
+            10.0f32.powf(settings.funcube_software_gain_db / 20.0),
+        )));
+        let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+        let shared_cb = shared.clone();
+        let ctx_cb = ctx.clone();
+        let params_cb = stream_params.clone();
+        let on_chunk =
+            Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
+                let bytes = arr.to_vec();
+                if !bytes.is_empty() {
+                    let (swap_iq, gain_lin) = *params_cb.borrow();
+                    let mut iq = Vec::new();
+                    webusb::funcube::convert_stereo_f32_iq(&bytes, swap_iq, gain_lin, &mut iq);
+                    if !iq.is_empty() {
+                        shared_cb.borrow_mut().push_iq(iq, bytes.len());
+                        ctx_cb.request_repaint();
+                    }
+                }
+            });
+
+        let err_cb = stream_err.clone();
+        let shared_err = shared.clone();
+        let ctx_err = ctx.clone();
+        let on_err = Closure::<dyn FnMut(String)>::new(move |msg: String| {
+            *err_cb.borrow_mut() = Some(msg);
+            shared_err.borrow_mut().stop_flag = true;
+            ctx_err.request_repaint();
+        });
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct StartedAudioInfo {
+            sample_rate: u32,
+            label: String,
+        }
+
+        let start_val = js_bridge::js_audio_iq_start(
+            &settings.funcube_device_id,
+            settings.sample_rate_hz,
+            on_chunk.as_ref().unchecked_ref(),
+            on_err.as_ref().unchecked_ref(),
+        )
+        .await
+        .map_err(js_bridge::format_js_err)?;
+
+        let info: StartedAudioInfo = start_val
+            .as_string()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or(StartedAudioInfo {
+                sample_rate: settings.sample_rate_hz,
+                label: "USB Stereo Audio IQ".to_string(),
+            });
+
+        // Refresh enumerated audio device labels once microphone/audio-in permission is granted
+        if let Ok(val) = js_bridge::js_audio_iq_list_inputs().await {
+            if let Some(json) = val.as_string() {
+                if let Ok(list) = serde_json::from_str::<Vec<super::AudioIqInputInfo>>(&json) {
+                    shared.borrow_mut().audio_iq_inputs = list;
+                }
+            }
+        }
+
+        {
+            let mut st = shared.borrow_mut();
+            st.connecting = false;
+            st.running = true;
+            st.effective_sample_rate_hz = info.sample_rate.max(8_000);
+            st.active_transport_label = format!("USB Audio IQ ({})", info.label);
+            st.status_message = format!("Streaming {} ({} kS/s)", info.label, info.sample_rate / 1000);
+        }
+        ctx.request_repaint();
+
+        loop {
+            let cmds: Vec<LiveCommand> = {
+                let mut st = shared.borrow_mut();
+                if st.stop_flag {
+                    break;
+                }
+                st.live_commands.drain(..).collect()
+            };
+            for cmd in cmds {
+                match cmd {
+                    LiveCommand::SetCenterFreq(f) => {
+                        let _ = js_bridge::js_webhid_fcd_send(&encode_fcd_freq_report(f)).await;
+                    }
+                    LiveCommand::UpdateGains(s) => {
+                        *stream_params.borrow_mut() = (
+                            s.funcube_swap_iq,
+                            10.0f32.powf(s.funcube_software_gain_db / 20.0),
+                        );
+                        apply_fcd_hid_settings(None, &s).await;
+                    }
+                }
+            }
+            sleep_ms(20).await;
+        }
+
+        js_bridge::js_audio_iq_stop();
+        drop(on_chunk);
+        drop(on_err);
+        if let Some(e) = stream_err.borrow_mut().take() {
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub async fn run_network_session(

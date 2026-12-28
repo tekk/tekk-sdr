@@ -377,11 +377,7 @@ impl TekkSdrApp {
                     if !self.hardware.is_running() {
                         let clean = k.sanitize();
                         self.source_cfg.kind = clean;
-                        if clean == SourceKind::WebSocketIq {
-                            self.source_cfg.sample_rate_hz = 2_000_000;
-                        } else if clean == SourceKind::RtlSdrUsb {
-                            self.source_cfg.sample_rate_hz = 2_400_000;
-                        }
+                        self.source_cfg.sample_rate_hz = clean.default_sample_rate_hz();
                     }
                 }
                 ExternalControlCmd::SetWsUrl(url) => {

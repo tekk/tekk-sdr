@@ -50,6 +50,7 @@ WEB_ROOT = Path(__file__).resolve().parent / "web"
 
 MIME_OVERRIDES = {
     ".wasm": "application/wasm",
+    ".img": "application/octet-stream",
     ".js": "text/javascript; charset=utf-8",
     ".html": "text/html; charset=utf-8",
     ".webmanifest": "application/manifest+json",

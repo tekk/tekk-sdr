@@ -102,7 +102,7 @@
       <img class="ch-poster" src="/img/ch-webusb-source.webp" alt="" width="600" height="480" loading="lazy">
       <p class="kicker">Direct Hardware</p>
       <h2>USB dongles, straight into the tab</h2>
-      <p>Pair an RTL-SDR Blog v3/v4, HackRF One, Airspy R2/Mini, or ADALM-Pluto right from the Source module. Six pipelined bulk URBs feed raw IQ directly into the WebAssembly DSP ring buffer, with one-click refresh and instant WebUSB disconnect.</p>
+      <p>Pair an RTL-SDR Blog v3/v4, RX-888 MkII/MkIII, SDRplay RSP, Airspy R2/Mini/HF+, HackRF One, ADALM-Pluto, Nuand bladeRF, LimeSDR, or FUNcube Dongle right from the Source module. Pipelined USB URBs feed raw IQ directly into the WebAssembly DSP ring buffer, with one-click refresh and instant WebUSB disconnect.</p>
     </section>
 
     <section class="chapter" data-ch="demod">
@@ -135,8 +135,8 @@
       <span>Pure Rust compiled to <code>wasm32-unknown-unknown</code> + WebGL2 + AudioWorklet</span>
     </div>
     <div class="figure">
-      <b>5 sources</b>
-      <span>4 direct WebUSB SDR drivers &amp; native browser WebSocket IQ</span>
+      <b>11 sources</b>
+      <span>10 USB SDR drivers (WebUSB / WebHID) &amp; native browser WebSocket IQ</span>
     </div>
     <div class="figure">
       <b>7 modes</b>
@@ -208,26 +208,62 @@
           <tr>
             <td class="em">RTL-SDR (RTL2832U + R820T/R828D)</td>
             <td><span class="badge">WebUSB</span></td>
-            <td><code>uint8</code> IQ · 250 kS/s &ndash; 3.2 MS/s</td>
+            <td><code>uint8</code> IQ &middot; 250 kS/s &ndash; 3.2 MS/s</td>
             <td>RTL-SDR Blog v3/v4, bias-tee GPIO, hardware &amp; digital AGC, PPM correction</td>
           </tr>
           <tr>
-            <td class="em">HackRF One</td>
+            <td class="em">RX-888 / MkII / MkIII &amp; SDDC Family</td>
             <td><span class="badge">WebUSB</span></td>
-            <td><code>int8</code> IQ · 2 &ndash; 20 MS/s</td>
-            <td>1 MHz &ndash; 6 GHz, RF amp, LNA (0&ndash;40 dB), baseband VGA (0&ndash;62 dB), bias-tee</td>
+            <td><code>int16</code> 32/64M ADC + real-to-IQ DDC &middot; 2 &ndash; 16 MS/s</td>
+            <td>RX-888, MkII, MkIII, RX-666, RX-999, BBRF103, HF103; automatic FX3 RAM firmware loader, LTC2208 HF direct sampling + R828D VHF/UHF</td>
+          </tr>
+          <tr>
+            <td class="em">SDRplay RSP &amp; Mirics MSi2500 / MSi001</td>
+            <td><span class="badge">WebUSB</span></td>
+            <td>14/12/10+2/8-bit framed IQ &middot; 2 &ndash; 10 MS/s</td>
+            <td>RSP1, RSP1A, RSP1B, RSP2/pro, RSPduo, RSPdx/R2, MSI.SDR; HF +120 MHz upconverter, Ant A/B/Hi-Z, FM/DAB notch, Bulk &amp; Isochronous</td>
           </tr>
           <tr>
             <td class="em">Airspy R2 / Airspy Mini</td>
             <td><span class="badge">WebUSB</span></td>
-            <td><code>int16</code> real IF + half-band DDC</td>
-            <td>24 &ndash; 1750 MHz, LNA / Mixer / VGA gain control and hardware AGC</td>
+            <td><code>int16</code> real IF + half-band DDC &middot; 3 &ndash; 6 MS/s</td>
+            <td>24 &ndash; 1750 MHz, LNA / Mixer / VGA gain control, bias-tee, and hardware AGC</td>
+          </tr>
+          <tr>
+            <td class="em">Airspy HF+ / Dual Port / Discovery</td>
+            <td><span class="badge">WebUSB</span></td>
+            <td><code>int16</code> IQ + sub-kHz NCO &middot; 192 &ndash; 912 kS/s</td>
+            <td>9 kHz &ndash; 31 MHz &amp; 60 &ndash; 260 MHz, factory flash calibration, HF AGC, +6 dB preamp, 0&ndash;48 dB attenuator</td>
+          </tr>
+          <tr>
+            <td class="em">HackRF One</td>
+            <td><span class="badge">WebUSB</span></td>
+            <td><code>int8</code> IQ &middot; 2 &ndash; 20 MS/s</td>
+            <td>1 MHz &ndash; 6 GHz, RF amp (+14 dB), LNA (0&ndash;40 dB), baseband VGA (0&ndash;62 dB), bias-tee</td>
           </tr>
           <tr>
             <td class="em">ADALM-Pluto (PlutoSDR)</td>
             <td><span class="badge">WebUSB</span></td>
-            <td><code>int16</code> IQ · 521 kS/s &ndash; 6 MS/s</td>
+            <td><code>int16</code> IQ &middot; 521 kS/s &ndash; 6 MS/s</td>
             <td>AD9361/AD9363 70 MHz &ndash; 6 GHz direct USB bulk IIOD streaming</td>
+          </tr>
+          <tr>
+            <td class="em">Nuand bladeRF 1.0 &amp; bladeRF 2.0 micro</td>
+            <td><span class="badge">WebUSB</span></td>
+            <td><code>SC16 Q11</code> 12-bit IQ &middot; 2 &ndash; 20 MS/s</td>
+            <td>bladeRF x40/x115 (LMS6002D) &amp; 2.0 micro xA4/xA5/xA9 (AD9361), NIOS-II retune, hardware AGC &amp; bias-tee</td>
+          </tr>
+          <tr>
+            <td class="em">LimeSDR-USB &amp; LimeSDR-Mini v1/v2</td>
+            <td><span class="badge">WebUSB</span></td>
+            <td>12/16-bit FPGA MIMO IQ &middot; 2 &ndash; 15.36 MS/s</td>
+            <td>Cypress FX3 &amp; FTDI FT601 LMS64C protocol, LMS7002M SXR synthesizer, LNAH/LNAL/LNAW RF path selection</td>
+          </tr>
+          <tr>
+            <td class="em">FUNcube Dongle Pro / Pro+ &amp; USB Audio IQ</td>
+            <td><span class="badge">WebHID + Audio</span></td>
+            <td><code>float32</code> stereo IQ &middot; 48 / 96 / 192 kS/s</td>
+            <td>WebHID VFO/LNA/IF control for FUNcube Pro/Pro+, plus raw stereo USB Audio IQ for SoftRock, QRP Labs QDX/QMX, Peaberry &amp; KX2/KX3</td>
           </tr>
           <tr>
             <td class="em">WebSocket IQ Stream</td>
@@ -250,16 +286,31 @@
         <li><b>Windows:</b> bind the dongle to the standard <code>WinUSB</code> driver with Zadig (the same setup used by SDR++ and SDR#).</li>
         <li><b>Linux:</b> unload the kernel DVB-T TV driver (<code>dvb_usb_rtl28xxu</code>) and grant user-space USB permissions via <code>udev</code>:</li>
       </ul>
-      <pre><code># Detach the Linux DVB-T kernel module for the current session (RTL-SDR):
-sudo modprobe -r dvb_usb_rtl28xxu rtl2832 rtl2832_sdr
+      <pre><code># Detach Linux kernel DVB/SDR modules if loaded (RTL-SDR / Mirics MSi2500):
+sudo modprobe -r dvb_usb_rtl28xxu rtl2832 rtl2832_sdr msi2500 msi001
 
-# Grant non-root WebUSB access (RTL-SDR, HackRF, Airspy, PlutoSDR):
+# Grant non-root WebUSB &amp; WebHID access across all supported USB SDRs:
 cat &lt;&lt;'EOF' | sudo tee /etc/udev/rules.d/70-tekksdr-webusb.rules
+# RTL-SDR
 SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2838", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2832", MODE="0660", TAG+="uaccess"
-SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", MODE="0660", TAG+="uaccess"
+# RX-888 / MkII / MkIII / RX-666 / BBRF103 / HF103 (FX3 bootloader &amp; SDDC streamer)
+SUBSYSTEM=="usb", ATTR{idVendor}=="04b4", ATTR{idProduct}=="00f3", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="04b4", ATTR{idProduct}=="00f1", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="04b4", ATTR{idProduct}=="3ddc", MODE="0660", TAG+="uaccess"
+# SDRplay RSP1 / RSP1A / RSP1B / RSP2 / RSPduo / RSPdx / RSPdx-R2 &amp; Mirics MSi2500
+SUBSYSTEM=="usb", ATTR{idVendor}=="1df7", MODE="0660", TAG+="uaccess"
+# Airspy R2 / Mini / HF+ / Discovery, HackRF One, LimeSDR-USB
 SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="60a1", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="03eb", ATTR{idProduct}=="800c", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6108", MODE="0660", TAG+="uaccess"
+# ADALM-Pluto, Nuand bladeRF 1.0 / 2.0 micro, LimeSDR-Mini (FT601), FUNcube Pro / Pro+
 SUBSYSTEM=="usb", ATTR{idVendor}=="0456", ATTR{idProduct}=="b673", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2cf0", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0403", ATTR{idProduct}=="601f", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="04d8", ATTRS{idProduct}=="fb56", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="04d8", ATTRS{idProduct}=="fb31", MODE="0660", TAG+="uaccess"
 EOF
 sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
       <div class="callout">

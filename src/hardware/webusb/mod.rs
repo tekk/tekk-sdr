@@ -1,7 +1,13 @@
 pub mod airspy;
+pub mod airspyhf;
+pub mod bladerf;
+pub mod funcube;
 pub mod hackrf;
+pub mod limesdr;
 pub mod plutosdr;
 pub mod rtlsdr;
+pub mod rx888;
+pub mod sdrplay;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,9 +34,13 @@ impl UsbDeviceInfo {
         } else {
             format!(
                 "{} [{}] ({:04x}:{:04x})",
-                self.product_name, self.serial_number, self.vendor_id, self.product_id
+                self.product_name, self.serial_number, self.vendor_id, self.serial_number_or_pid()
             )
         }
+    }
+
+    fn serial_number_or_pid(&self) -> u16 {
+        self.product_id
     }
 }
 
@@ -40,6 +50,10 @@ pub struct ClaimedUsbInterface {
     pub interface_number: u8,
     pub bulk_in_ep: u8,
     pub bulk_out_ep: u8,
+    #[serde(default)]
+    pub isoc_in_ep: u8,
+    #[serde(default)]
+    pub isoc_packet_size: u32,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -88,10 +102,11 @@ pub mod io {
         index: u16,
         length: u16,
     ) -> Result<Vec<u8>, String> {
-        let val =
-            js_bridge::js_webusb_control_in(dev_id, "vendor", "device", request, value, index, length)
-                .await
-                .map_err(format_js_err)?;
+        let val = js_bridge::js_webusb_control_in(
+            dev_id, "vendor", "device", request, value, index, length,
+        )
+        .await
+        .map_err(format_js_err)?;
         Ok(js_sys::Uint8Array::new(&val).to_vec())
     }
 
@@ -103,6 +118,18 @@ pub mod io {
         data: &[u8],
     ) -> Result<(), String> {
         js_bridge::js_webusb_control_out(dev_id, "vendor", "interface", request, value, index, data)
+            .await
+            .map_err(format_js_err)
+    }
+
+    pub async fn vendor_ep_out(
+        dev_id: u32,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<(), String> {
+        js_bridge::js_webusb_control_out(dev_id, "vendor", "endpoint", request, value, index, data)
             .await
             .map_err(format_js_err)
     }

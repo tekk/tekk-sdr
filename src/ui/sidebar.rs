@@ -12,7 +12,9 @@ use crate::hardware::js_bridge;
 use crate::hardware::network::{
     AddressSpaceKind, LocalNetworkPermState, WsIqFormat, WS_SAMPLE_RATES,
 };
-use crate::hardware::webusb::{airspy, hackrf, plutosdr, rtlsdr};
+use crate::hardware::webusb::{
+    airspy, airspyhf, bladerf, funcube, hackrf, limesdr, plutosdr, rtlsdr, rx888, sdrplay,
+};
 use crate::hardware::{HardwareController, SourceKind, SourceSettings};
 use crate::recorder::{RecordMode, WavRecorder, WavSampleFormat};
 use crate::theme::{self, sdrpp_module_section};
@@ -117,16 +119,7 @@ pub fn show_sidebar(
                                     .selectable_value(&mut source_cfg.kind, k, k.label())
                                     .changed()
                                 {
-                                    // Snap to a sensible default sample rate per hardware family
-                                    source_cfg.sample_rate_hz = match k {
-                                        SourceKind::RtlSdrUsb | SourceKind::PlutoSdrUsb => {
-                                            2_400_000
-                                        }
-                                        SourceKind::HackRfUsb => 8_000_000,
-                                        SourceKind::AirspyUsb => 3_000_000,
-                                        SourceKind::WebSocketIq => 2_000_000,
-                                        SourceKind::LegacyRemoved => 2_400_000,
-                                    };
+                                    source_cfg.sample_rate_hz = k.default_sample_rate_hz();
                                 }
                             }
                         });
@@ -136,6 +129,8 @@ pub fn show_sidebar(
 
                 if source_cfg.kind.is_webusb() {
                     show_webusb_controls(ui, source_cfg, hardware, is_running, &mut actions);
+                } else if source_cfg.kind.is_funcube_audio() {
+                    show_funcube_audio_controls(ui, source_cfg, hardware, is_running, &mut actions);
                 } else {
                     show_network_controls(ui, source_cfg, hardware, is_running);
                 }
@@ -1007,7 +1002,7 @@ fn show_webusb_controls(
     if !supported {
         ui.label(
             RichText::new(
-                "WebUSB unavailable here — use Android Chrome + USB-C OTG, desktop Chromium, or select a Network SDR (RTL-TCP / SpyServer).",
+                "WebUSB unavailable here - use Android Chrome + USB-C OTG, desktop Chromium, or select WebSocket IQ.",
             )
             .small()
             .color(theme::WARN_AMBER),
@@ -1085,9 +1080,14 @@ fn show_webusb_controls(
     // Sample Rate Dropdown
     let rates: &[(u32, &str)] = match cfg.kind {
         SourceKind::RtlSdrUsb => rtlsdr::SAMPLE_RATES,
-        SourceKind::HackRfUsb => hackrf::SAMPLE_RATES,
+        SourceKind::Rx888Usb => rx888::SAMPLE_RATES,
+        SourceKind::SdrplayUsb => sdrplay::SAMPLE_RATES,
         SourceKind::AirspyUsb => airspy::SAMPLE_RATES,
+        SourceKind::AirspyHfUsb => airspyhf::SAMPLE_RATES,
+        SourceKind::HackRfUsb => hackrf::SAMPLE_RATES,
         SourceKind::PlutoSdrUsb => plutosdr::SAMPLE_RATES,
+        SourceKind::BladeRfUsb => bladerf::SAMPLE_RATES,
+        SourceKind::LimeSdrUsb => limesdr::SAMPLE_RATES,
         _ => rtlsdr::SAMPLE_RATES,
     };
     ui.add_enabled_ui(!is_running, |ui| {
@@ -1194,8 +1194,354 @@ fn show_webusb_controls(
         SourceKind::PlutoSdrUsb => {
             show_pluto_gain_controls(ui, cfg, actions);
         }
+        SourceKind::Rx888Usb => {
+            ui.horizontal(|ui| {
+                ui.label("HF Atten");
+                if ui
+                    .add(
+                        egui::Slider::new(&mut cfg.rx888_hf_att_db, 0.0..=31.5)
+                            .step_by(0.5)
+                            .suffix(" dB"),
+                    )
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("IF / VGA");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.rx888_if_gain_idx, 0..=63))
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("VHF LNA");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.rx888_vhf_lna_idx, 0..=28))
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut cfg.rx888_randomizer, "RAND").changed() {
+                    actions.source_gain_changed = true;
+                }
+                if ui.checkbox(&mut cfg.rx888_dither, "Dither").changed() {
+                    actions.source_gain_changed = true;
+                }
+                if ui.checkbox(&mut cfg.rx888_pga, "PGA").changed() {
+                    actions.source_gain_changed = true;
+                }
+                if ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.label(
+                RichText::new("Cold-boot FX3 (04b4:00f3) auto-loads SDDC_FX3.img RAM firmware.")
+                    .small()
+                    .color(theme::TEXT_MUTED),
+            );
+        }
+        SourceKind::SdrplayUsb => {
+            ui.horizontal(|ui| {
+                ui.label("Antenna");
+                let ant_lbl = match cfg.sdrplay_antenna_port {
+                    1 => "Antenna B",
+                    2 => "Hi-Z (<30 MHz)",
+                    _ => "Antenna A",
+                };
+                egui::ComboBox::from_id_salt("sdrplay_ant_combo")
+                    .selected_text(ant_lbl)
+                    .show_ui(ui, |ui| {
+                        for (code, lbl) in [
+                            (0u8, "Antenna A"),
+                            (1u8, "Antenna B"),
+                            (2u8, "Hi-Z (<30 MHz)"),
+                        ] {
+                            if ui
+                                .selectable_value(&mut cfg.sdrplay_antenna_port, code, lbl)
+                                .changed()
+                            {
+                                actions.source_gain_changed = true;
+                            }
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("RF / IF Gain");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.sdrplay_gain_db, 0..=102).suffix(" dB"))
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut cfg.sdrplay_lna_enable, "LNA").changed() {
+                    actions.source_gain_changed = true;
+                }
+                if ui
+                    .checkbox(&mut cfg.sdrplay_fm_dab_notch, "FM/DAB Notch")
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+                if ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.add_enabled_ui(!is_running, |ui| {
+                ui.checkbox(&mut cfg.sdrplay_prefer_isoc, "Prefer Isochronous USB (Alt 1)");
+            });
+        }
+        SourceKind::AirspyHfUsb => {
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut cfg.airspyhf_agc, "HF AGC").changed() {
+                    actions.source_gain_changed = true;
+                }
+                if ui
+                    .add_enabled(
+                        cfg.airspyhf_agc,
+                        egui::Checkbox::new(&mut cfg.airspyhf_agc_high, "High Thresh"),
+                    )
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+                if ui
+                    .checkbox(&mut cfg.airspyhf_preamp, "Preamp (+6 dB)")
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+                if ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.add_enabled_ui(!cfg.airspyhf_agc, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("HF Atten");
+                    let mut att = cfg.airspyhf_att_db as u32;
+                    if ui
+                        .add(egui::Slider::new(&mut att, 0..=48).step_by(6.0).suffix(" dB"))
+                        .changed()
+                    {
+                        cfg.airspyhf_att_db = att as u8;
+                        actions.source_gain_changed = true;
+                    }
+                });
+            });
+        }
+        SourceKind::BladeRfUsb => {
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut cfg.bladerf_agc, "Hardware AGC").changed() {
+                    actions.source_gain_changed = true;
+                }
+                if ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.add_enabled_ui(!cfg.bladerf_agc, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("RX Gain");
+                    if ui
+                        .add(egui::Slider::new(&mut cfg.bladerf_gain_db, -15..=60).suffix(" dB"))
+                        .changed()
+                    {
+                        actions.source_gain_changed = true;
+                    }
+                });
+            });
+        }
+        SourceKind::LimeSdrUsb => {
+            ui.horizontal(|ui| {
+                ui.label("LNA Path");
+                let path_lbl = match cfg.limesdr_lna_path {
+                    1 => "LNAH (>1.5 GHz)",
+                    2 => "LNAL (<1.5 GHz)",
+                    3 => "LNAW (Wideband)",
+                    _ => "Auto",
+                };
+                egui::ComboBox::from_id_salt("limesdr_path_combo")
+                    .selected_text(path_lbl)
+                    .show_ui(ui, |ui| {
+                        for (code, lbl) in [
+                            (0u8, "Auto"),
+                            (1u8, "LNAH (>1.5 GHz)"),
+                            (2u8, "LNAL (<1.5 GHz)"),
+                            (3u8, "LNAW (Wideband)"),
+                        ] {
+                            if ui
+                                .selectable_value(&mut cfg.limesdr_lna_path, code, lbl)
+                                .changed()
+                            {
+                                actions.source_gain_changed = true;
+                            }
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("TIA/PGA Gain");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.limesdr_gain_db, 0..=73).suffix(" dB"))
+                    .changed()
+                {
+                    actions.source_gain_changed = true;
+                }
+            });
+            ui.add_enabled_ui(!is_running, |ui| {
+                ui.checkbox(
+                    &mut cfg.limesdr_12bit_compressed,
+                    "12-bit Packed MIMO Frames",
+                );
+            });
+        }
         _ => {}
     }
+}
+
+fn show_funcube_audio_controls(
+    ui: &mut Ui,
+    cfg: &mut SourceSettings,
+    hardware: &HardwareController,
+    is_running: bool,
+    actions: &mut SidebarActions,
+) {
+    let hid_supported = js_bridge::js_webhid_supported();
+    let (hid_label, inputs) = {
+        let st = hardware.shared.borrow();
+        (st.funcube_hid_label.clone(), st.audio_iq_inputs.clone())
+    };
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                !is_running && hid_supported,
+                egui::Button::new("Pair FUNcube HID"),
+            )
+            .on_hover_text("Optional: authorize WebHID VFO & gain control for FUNcube Pro / Pro+")
+            .clicked()
+        {
+            hardware.pair_funcube_hid();
+        }
+        if ui
+            .add_enabled(
+                !is_running,
+                egui::Button::new("↻").min_size(egui::vec2(24.0, 0.0)),
+            )
+            .on_hover_text("Refresh USB stereo audio IQ input devices")
+            .clicked()
+        {
+            hardware.refresh_audio_iq_inputs();
+        }
+    });
+
+    if let Some(lbl) = hid_label {
+        ui.label(
+            RichText::new(format!("● WebHID: {lbl}"))
+                .small()
+                .color(theme::PLAY_GREEN),
+        );
+    } else {
+        ui.label(
+            RichText::new("SoftRock / QDX / QMX stream directly via Stereo Audio Input.")
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
+    }
+
+    ui.add_enabled_ui(!is_running, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Audio In");
+            let selected_lbl = if cfg.funcube_device_id.is_empty() {
+                "Default Stereo Input".to_string()
+            } else {
+                inputs
+                    .iter()
+                    .find(|d| d.id == cfg.funcube_device_id)
+                    .map(|d| truncate_str(&d.label, 24))
+                    .unwrap_or_else(|| "Selected USB Audio".to_string())
+            };
+            egui::ComboBox::from_id_salt("fcd_audio_in_combo")
+                .width((ui.available_width() - 4.0).max(90.0))
+                .selected_text(selected_lbl)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut cfg.funcube_device_id,
+                        String::new(),
+                        "Default Stereo Input",
+                    );
+                    for inp in &inputs {
+                        if !inp.id.is_empty() {
+                            ui.selectable_value(
+                                &mut cfg.funcube_device_id,
+                                inp.id.clone(),
+                                &inp.label,
+                            );
+                        }
+                    }
+                });
+        });
+
+        ui.horizontal(|ui| {
+            ui.label("Sample Rate");
+            let cur_lbl = funcube::SAMPLE_RATES
+                .iter()
+                .find(|(sr, _)| *sr == cfg.sample_rate_hz)
+                .map(|(_, l)| *l)
+                .unwrap_or("192 kS/s");
+            egui::ComboBox::from_id_salt("fcd_sr_combo")
+                .selected_text(cur_lbl)
+                .show_ui(ui, |ui| {
+                    for &(sr, lbl) in funcube::SAMPLE_RATES {
+                        ui.selectable_value(&mut cfg.sample_rate_hz, sr, lbl);
+                    }
+                });
+        });
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut cfg.funcube_lna_enable, "LNA").changed() {
+            actions.source_gain_changed = true;
+        }
+        if ui.checkbox(&mut cfg.funcube_mixer_enable, "Mixer").changed() {
+            actions.source_gain_changed = true;
+        }
+        if ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
+            actions.source_gain_changed = true;
+        }
+        if ui.checkbox(&mut cfg.funcube_swap_iq, "Swap I/Q").changed() {
+            actions.source_gain_changed = true;
+        }
+    });
+
+    ui.horizontal(|ui| {
+        ui.label("FCD IF Gain");
+        if ui
+            .add(egui::Slider::new(&mut cfg.funcube_if_gain_db, 0..=59).suffix(" dB"))
+            .changed()
+        {
+            actions.source_gain_changed = true;
+        }
+    });
+
+    ui.horizontal(|ui| {
+        ui.label("Digital Gain");
+        if ui
+            .add(
+                egui::Slider::new(&mut cfg.funcube_software_gain_db, -24.0..=36.0)
+                    .step_by(0.5)
+                    .suffix(" dB"),
+            )
+            .changed()
+        {
+            actions.source_gain_changed = true;
+        }
+    });
 }
 
 fn show_lna_permission_bar(
