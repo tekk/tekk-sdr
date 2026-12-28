@@ -7,6 +7,7 @@ use crate::dsp::agc::AgcMode;
 use crate::dsp::demod::{DeemphasisMode, DemodConfig, DemodMode};
 use crate::dsp::fft::{FftWindow, SpectrumEngine};
 use crate::dsp::rds::{RdsCharset, RdsSnapshot};
+use crate::dsp::rtl433::IsmDecoderEngine;
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
 use crate::hardware::js_bridge;
 use crate::hardware::network::{
@@ -18,10 +19,15 @@ use crate::hardware::webusb::{
 use crate::hardware::{HardwareController, SourceKind, SourceSettings};
 use crate::recorder::{RecordMode, WavRecorder, WavSampleFormat};
 use crate::theme::{self, sdrpp_module_section};
+use crate::ui::ism_terminal::{show_ism_sidebar_section, IsmUiActions};
 use crate::ui::spectrum::DisplaySettings;
 
-/// Fixed 6-module open/closed collapse state in strictly default SDR++ module order:
-/// 1. Source, 2. Radio, 3. Audio, 4. Display, 5. Frequency Manager, 6. Recorder.
+fn default_true_open() -> bool {
+    true
+}
+
+/// Fixed 7-module open/closed collapse state in default SDR++ module order:
+/// 1. Source, 2. Radio, 3. Audio, 4. Display, 5. Frequency Manager, 6. Recorder, 7. ISM decode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SidebarCollapseState {
     pub source_open: bool,
@@ -30,6 +36,8 @@ pub struct SidebarCollapseState {
     pub display_open: bool,
     pub freq_mgr_open: bool,
     pub recorder_open: bool,
+    #[serde(default = "default_true_open")]
+    pub ism_decode_open: bool,
 }
 
 impl Default for SidebarCollapseState {
@@ -41,6 +49,7 @@ impl Default for SidebarCollapseState {
             display_open: true,
             freq_mgr_open: true,
             recorder_open: true,
+            ism_decode_open: true,
         }
     }
 }
@@ -56,6 +65,7 @@ pub struct SidebarActions {
     pub refresh_geo_frequencies: bool,
     pub start_recording: bool,
     pub stop_recording: bool,
+    pub ism: IsmUiActions,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -72,6 +82,7 @@ pub fn show_sidebar(
     display: &mut DisplaySettings,
     freq_mgr: &mut FrequencyManagerState,
     recorder: &mut WavRecorder,
+    ism: &mut IsmDecoderEngine,
     vfo_freq_hz: u64,
     is_mobile: bool,
     is_portrait: bool,
@@ -1004,6 +1015,21 @@ pub fn show_sidebar(
                             .color(theme::PLAY_GREEN),
                         );
                     }
+                },
+            );
+
+            // ================================================================
+            // 7. ISM DECODE (Pure-Rust rtl_433 OOK/FSK Sub-GHz Decoder)
+            // ================================================================
+            sdrpp_module_section(
+                ui,
+                "mod_ism_decode",
+                "ISM decode",
+                &mut collapse.ism_decode_open,
+                |ui| {
+                    let ism_act =
+                        show_ism_sidebar_section(ui, ism, hardware.is_running(), vfo_freq_hz);
+                    actions.ism.merge(ism_act);
                 },
             );
         });

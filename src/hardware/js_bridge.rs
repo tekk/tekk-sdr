@@ -1041,6 +1041,12 @@ export function js_timestamp_tag() {
     return `${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}_${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${d.getFullYear()}`;
 }
 
+export function js_iso_local_time() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 // ---------------- Approximate Geolocation & Local RF Context ----------------
 
 const TZ_FALLBACKS = {
@@ -1233,6 +1239,7 @@ export async function js_fetch_local_rf_context() {
 
         pub fn js_download_file(filename: &str, mime_type: &str, bytes: &[u8]);
         pub fn js_timestamp_tag() -> String;
+        pub fn js_iso_local_time() -> String;
         #[wasm_bindgen(catch)]
         pub async fn js_fetch_local_rf_context() -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch)]
@@ -1271,6 +1278,9 @@ mod native_stub {
     pub fn js_download_file(_filename: &str, _mime_type: &str, _bytes: &[u8]) {}
     pub fn js_timestamp_tag() -> String {
         "00-00-00_01-01-2026".to_string()
+    }
+    pub fn js_iso_local_time() -> String {
+        "2026-12-28 17:45:00".to_string()
     }
 }
 

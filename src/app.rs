@@ -7,12 +7,14 @@ use web_time::Instant;
 
 use crate::audio::{AudioOutputEngine, AudioSettings};
 use crate::dsp::demod::DemodConfig;
+use crate::dsp::rtl433::IsmDecodeSettings;
 use crate::dsp::DspPipeline;
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
 use crate::geo_presets::GeoLocationInfo;
 use crate::hardware::{js_bridge, HardwareController, SourceKind, SourceSettings};
 use crate::recorder::{RecordMode, WavRecorder};
 use crate::theme;
+use crate::ui::ism_terminal::{show_detached_ism_terminal_window, IsmUiActions};
 use crate::ui::sidebar::{show_sidebar, SidebarCollapseState};
 use crate::ui::spectrum::{show_spectrum, DisplaySettings, SpectrumInteractionState};
 use crate::ui::top_bar::{show_top_bar, TopBarState};
@@ -45,6 +47,10 @@ pub struct TelemetrySnapshot {
     pub detected_location: String,
     pub verified_sources: String,
     pub bookmark_count: usize,
+    pub ism_running: bool,
+    pub ism_detached: bool,
+    pub ism_packets_decoded: u64,
+    pub ism_last_model: String,
 }
 
 pub enum ExternalControlCmd {
@@ -53,6 +59,10 @@ pub enum ExternalControlCmd {
     TuneVfo(u64),
     Start,
     Stop,
+    StartIsmDecode,
+    StopIsmDecode,
+    SetIsmDetached(bool),
+    InjectIsmSelfTest,
 }
 
 thread_local! {
@@ -92,6 +102,8 @@ struct PersistedState {
     audio: AudioSettings,
     display: DisplaySettings,
     freq_mgr: FrequencyManagerState,
+    #[serde(default)]
+    ism: IsmDecodeSettings,
 }
 
 impl Default for PersistedState {
@@ -106,6 +118,7 @@ impl Default for PersistedState {
             audio: AudioSettings::default(),
             display: DisplaySettings::default(),
             freq_mgr: FrequencyManagerState::default(),
+            ism: IsmDecodeSettings::default(),
         }
     }
 }
@@ -158,6 +171,7 @@ impl TekkSdrApp {
 
         let mut dsp = DspPipeline::default();
         dsp.iq_invert = persisted.source.iq_invert;
+        dsp.ism.settings = persisted.ism;
 
         let now = Instant::now();
         let mut app = Self {
@@ -261,6 +275,7 @@ impl TekkSdrApp {
             audio: self.audio.settings.clone(),
             display: self.display_cfg.clone(),
             freq_mgr: self.freq_mgr.clone(),
+            ism: self.dsp.ism.settings.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &state);
     }
@@ -358,6 +373,32 @@ impl TekkSdrApp {
         }
     }
 
+    fn apply_ism_ui_actions(&mut self, act: IsmUiActions) {
+        if let Some(hz) = act.tune_ism_freq_hz {
+            self.tune_vfo(hz);
+        }
+        if act.toggle_ism_decode {
+            if self.dsp.ism.running {
+                self.dsp.ism.stop();
+            } else {
+                self.dsp.ism.start(self.vfo_freq_hz);
+            }
+        }
+        if act.run_self_test_iq {
+            self.dsp
+                .ism
+                .run_self_test_iq_burst(self.vfo_freq_hz, &js_bridge::js_iso_local_time);
+        }
+        if act.export_ism_jsonl {
+            let jsonl = self.dsp.ism.export_jsonl();
+            if !jsonl.is_empty() {
+                let tag = js_bridge::js_timestamp_tag();
+                let fname = format!("tekksdr_rtl433_{tag}.jsonl");
+                js_bridge::js_download_file(&fname, "application/x-ndjson", jsonl.as_bytes());
+            }
+        }
+    }
+
     fn pump_dsp_and_telemetry(&mut self, ctx: &egui::Context) {
         let maybe_geo = self.pending_geo_update.borrow_mut().take();
         if let Some(geo_info) = maybe_geo {
@@ -396,6 +437,20 @@ impl TekkSdrApp {
                         self.hardware.stop();
                     }
                 }
+                ExternalControlCmd::StartIsmDecode => {
+                    self.dsp.ism.start(self.vfo_freq_hz);
+                }
+                ExternalControlCmd::StopIsmDecode => {
+                    self.dsp.ism.stop();
+                }
+                ExternalControlCmd::SetIsmDetached(detached) => {
+                    self.dsp.ism.settings.terminal_detached = detached;
+                }
+                ExternalControlCmd::InjectIsmSelfTest => {
+                    self.dsp
+                        .ism
+                        .run_self_test_iq_burst(self.vfo_freq_hz, &js_bridge::js_iso_local_time);
+                }
             }
             ctx.request_repaint();
         }
@@ -431,6 +486,7 @@ impl TekkSdrApp {
                 chunk,
                 eff_sr,
                 vfo_offset_hz,
+                self.vfo_freq_hz,
                 &self.demod_cfg,
                 audio_sr,
                 &mut self.recorder,
@@ -511,6 +567,10 @@ impl TekkSdrApp {
                 detected_location: self.freq_mgr.detected_location.clone(),
                 verified_sources: self.freq_mgr.verified_sources_summary.clone(),
                 bookmark_count: self.freq_mgr.bookmarks.len(),
+                ism_running: self.dsp.ism.running,
+                ism_detached: self.dsp.ism.settings.terminal_detached,
+                ism_packets_decoded: self.dsp.ism.packets_decoded,
+                ism_last_model: self.dsp.ism.last_decoded_model.clone(),
             }
         };
         if let Ok(json) = serde_json::to_string(&snap) {
@@ -660,6 +720,7 @@ impl TekkSdrApp {
                     &mut self.display_cfg,
                     &mut self.freq_mgr,
                     &mut self.recorder,
+                    &mut self.dsp.ism,
                     self.vfo_freq_hz,
                     is_mobile,
                     is_portrait,
@@ -717,6 +778,7 @@ impl TekkSdrApp {
             if act.stop_recording {
                 self.stop_and_download_recording();
             }
+            self.apply_ism_ui_actions(act.ism);
         }
 
         // ====================================================================
@@ -838,6 +900,14 @@ impl TekkSdrApp {
                     }
                 }
             });
+
+        let detached_ism_act = show_detached_ism_terminal_window(
+            &ctx,
+            &mut self.dsp.ism,
+            is_running,
+            self.vfo_freq_hz,
+        );
+        self.apply_ism_ui_actions(detached_ism_act);
 
         if is_software_renderer && !self.software_warning_dismissed {
             self.show_software_renderer_warning_dialog(&ctx);
