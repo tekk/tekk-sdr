@@ -439,6 +439,21 @@ impl HardwareController {
         st.running || st.connecting
     }
 
+    pub fn on_source_kind_changed(&self, new_kind: SourceKind) {
+        let mut st = self.shared.borrow_mut();
+        if !st.running && !st.connecting {
+            st.last_error = None;
+            st.status_message = "Ready".to_string();
+            if let Some(found) = st
+                .paired_usb_devices
+                .iter()
+                .find(|d| new_kind.matches_usb_device(d))
+            {
+                st.selected_usb_id = Some(found.id);
+            }
+        }
+    }
+
     pub fn refresh_lna_permissions(&self) {
         #[cfg(target_arch = "wasm32")]
         {
@@ -998,7 +1013,6 @@ mod wasm_runners {
             SourceKind::AirspyUsb => {
                 let dev = webusb::airspy::driver::AirspyUsb::open(dev_id).await?;
                 let actual_sr = dev.set_sample_rate(settings.sample_rate_hz).await?;
-                dev.set_center_freq(initial_freq_hz).await?;
                 dev.set_gains(
                     settings.airspy_lna_agc,
                     settings.airspy_mixer_agc,
@@ -1007,20 +1021,77 @@ mod wasm_runners {
                     settings.airspy_vga_gain,
                 )
                 .await?;
-                dev.set_bias_tee(settings.bias_tee).await?;
-                dev.set_rx_mode(true).await?;
+                let _ = dev.set_bias_tee(settings.bias_tee).await;
+                dev.start_rx().await?;
+                dev.set_center_freq(initial_freq_hz).await?;
+                let _ = dev
+                    .set_gains(
+                        settings.airspy_lna_agc,
+                        settings.airspy_mixer_agc,
+                        settings.airspy_lna_gain,
+                        settings.airspy_mixer_gain,
+                        settings.airspy_vga_gain,
+                    )
+                    .await;
+
+                let model_tag = if dev.fw_version.to_ascii_lowercase().contains("mini")
+                    || dev.supported_rates.contains(&3_000_000)
+                {
+                    "Airspy Mini"
+                } else {
+                    "Airspy R2"
+                };
 
                 {
                     let mut st = shared.borrow_mut();
                     st.connecting = false;
                     st.running = true;
                     st.effective_sample_rate_hz = actual_sr;
-                    st.active_transport_label = "WebUSB Bulk (Airspy Fs/4 DDC)".to_string();
-                    st.status_message = "Streaming Airspy via WebUSB".to_string();
+                    st.active_transport_label =
+                        format!("WebUSB Bulk ({model_tag} {:.2} MS/s)", actual_sr as f64 / 1e6);
+                    st.status_message = if dev.fw_version.is_empty() {
+                        format!("Streaming {model_tag} via WebUSB")
+                    } else {
+                        format!("Streaming {model_tag} ({})", dev.fw_version)
+                    };
                 }
+                ctx.request_repaint();
 
+                let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+                let shared_cb = shared.clone();
+                let ctx_cb = ctx.clone();
                 let mut ddc = webusb::airspy::AirspyHalfbandDdc::default();
-                let mut iq_buf = Vec::new();
+                let on_usb_chunk =
+                    Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
+                        let bytes = arr.to_vec();
+                        if !bytes.is_empty() {
+                            let mut iq = Vec::new();
+                            ddc.process_u16_le_bytes(&bytes, &mut iq);
+                            if !iq.is_empty() {
+                                shared_cb.borrow_mut().push_iq(iq, bytes.len());
+                                ctx_cb.request_repaint();
+                            }
+                        }
+                    });
+                let err_cb = stream_err.clone();
+                let shared_err = shared.clone();
+                let ctx_err = ctx.clone();
+                let on_usb_err = Closure::<dyn FnMut(String)>::new(move |msg: String| {
+                    *err_cb.borrow_mut() = Some(msg);
+                    shared_err.borrow_mut().stop_flag = true;
+                    ctx_err.request_repaint();
+                });
+
+                // Pipeline 6 concurrent 128 KB Bulk IN URBs for zero-gap 12-40 MB/s Airspy streaming
+                js_bridge::js_webusb_start_bulk_stream(
+                    dev.dev_id,
+                    dev.bulk_in_ep,
+                    131_072,
+                    6,
+                    on_usb_chunk.as_ref().unchecked_ref(),
+                    on_usb_err.as_ref().unchecked_ref(),
+                );
+
                 loop {
                     let cmds: Vec<LiveCommand> = {
                         let mut st = shared.borrow_mut();
@@ -1048,19 +1119,20 @@ mod wasm_runners {
                             }
                         }
                     }
-
-                    let bytes = webusb::io::bulk_in(dev.dev_id, dev.bulk_in_ep, 131_072).await?;
-                    if !bytes.is_empty() {
-                        ddc.process_u16_le_bytes(&bytes, &mut iq_buf);
-                        shared
-                            .borrow_mut()
-                            .push_iq(std::mem::take(&mut iq_buf), bytes.len());
-                        ctx.request_repaint();
-                    }
+                    sleep_ms(20).await;
                 }
+
+                js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                drop(on_usb_chunk);
+                drop(on_usb_err);
                 let _ = dev.set_rx_mode(false).await;
-                let _ = dev.set_bias_tee(false).await;
+                if settings.bias_tee {
+                    let _ = dev.set_bias_tee(false).await;
+                }
                 webusb::io::close(dev_id).await;
+                if let Some(e) = stream_err.borrow_mut().take() {
+                    return Err(e);
+                }
                 Ok(())
             }
 
@@ -1308,20 +1380,8 @@ mod wasm_runners {
                     active_cfg.bias_tee,
                 )
                 .await?;
-                dev.start_stream().await?;
 
                 let pkt_fmt = dev.format;
-                let mode_str = if dev.use_isoc { "Isochronous" } else { "Bulk" };
-                {
-                    let mut st = shared.borrow_mut();
-                    st.connecting = false;
-                    st.running = true;
-                    st.active_transport_label =
-                        format!("WebUSB {mode_str} ({})", dev.model_name);
-                    st.status_message = format!("Streaming {} via WebUSB", dev.model_name);
-                }
-                ctx.request_repaint();
-
                 let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
                 let shared_cb = shared.clone();
                 let ctx_cb = ctx.clone();
@@ -1361,6 +1421,7 @@ mod wasm_runners {
                     ctx_err.request_repaint();
                 });
 
+                // Submit URBs before CMD_START_STREAMING (matches libmirisdr-5 mirisdr_read_async)
                 if dev.use_isoc {
                     js_bridge::js_webusb_start_isoc_stream(
                         dev.dev_id,
@@ -1372,6 +1433,7 @@ mod wasm_runners {
                         on_usb_err.as_ref().unchecked_ref(),
                     );
                 } else {
+                    webusb::io::clear_halt_in(dev.dev_id, dev.bulk_in_ep).await;
                     js_bridge::js_webusb_start_bulk_stream(
                         dev.dev_id,
                         dev.bulk_in_ep,
@@ -1381,6 +1443,25 @@ mod wasm_runners {
                         on_usb_err.as_ref().unchecked_ref(),
                     );
                 }
+
+                if let Err(e) = dev.start_stream().await {
+                    js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                    drop(on_usb_chunk);
+                    drop(on_usb_err);
+                    webusb::io::close(dev_id).await;
+                    return Err(e);
+                }
+
+                let mode_str = if dev.use_isoc { "Isochronous" } else { "Bulk" };
+                {
+                    let mut st = shared.borrow_mut();
+                    st.connecting = false;
+                    st.running = true;
+                    st.active_transport_label =
+                        format!("WebUSB {mode_str} ({})", dev.model_name);
+                    st.status_message = format!("Streaming {} via WebUSB", dev.model_name);
+                }
+                ctx.request_repaint();
 
                 loop {
                     let cmds: Vec<LiveCommand> = {
