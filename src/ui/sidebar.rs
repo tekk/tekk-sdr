@@ -780,8 +780,9 @@ pub fn show_sidebar(
                             ui.set_width(ui.available_width());
                             egui::ScrollArea::vertical()
                                 .id_salt("fm_bookmarks_scroll")
-                                .auto_shrink([false, true])
-                                .max_height(188.0)
+                                .auto_shrink([false, false])
+                                .min_scrolled_height(564.0)
+                                .max_height(564.0)
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 1.5;
                                     let font =
