@@ -3,6 +3,15 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: usb=(self), hid=(self), microphone=(self), local-network=(self), loopback-network=(self), local-network-access=(self)
 
+/demo
+  Cache-Control: public, max-age=0, must-revalidate
+
+/demo/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/demo/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
 /demo/pkg/*
   Cache-Control: public, max-age=0, must-revalidate
 

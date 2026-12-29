@@ -5,4 +5,14 @@ cd "$(dirname "$0")"
 echo "[TekkSDR] Building static WebAssembly bundle into web/pkg..."
 wasm-pack build --target web --release --out-dir web/pkg
 rm -f web/pkg/.gitignore
-echo "[TekkSDR] Build complete. Run './server.py' (or serve './web' with any static HTTP server)."
+
+BUILD_HASH="$(sha256sum web/pkg/tekksdr_bg.wasm web/pkg/tekksdr.js web/pkg/snippets/*/inline0.js | sha256sum | cut -c1-12)"
+sed -E -i \
+    -e "s|(inline0\.js)(\?v=[0-9a-f]+)?|\1?v=${BUILD_HASH}|g" \
+    -e "s|(tekksdr_bg\.wasm)(\?v=[0-9a-f]+)?|\1?v=${BUILD_HASH}|g" \
+    web/pkg/tekksdr.js
+sed -E -i \
+    -e "s|(\./pkg/tekksdr\.js)(\?v=[0-9a-f]+)?|\1?v=${BUILD_HASH}|g" \
+    web/index.html
+
+echo "[TekkSDR] Build complete (asset revision v=${BUILD_HASH}). Run './server.py' (or serve './web' with any static HTTP server)."
