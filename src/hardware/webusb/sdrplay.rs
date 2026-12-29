@@ -2,9 +2,11 @@
 //! `RSP2 / RSP2pro`, `RSPduo`, `RSPdx`, `RSPdx-R2`) and **Mirics MSi2500 + MSi001**
 //! software-defined radios (`MSI.SDR` panadapters and MSi2500 OEM sticks).
 //!
-//! Implements the open-source `libmirisdr-5` low-level USB register protocol:
-//! - Endpoint-recipient (`0x42`) vendor control transfers (`CMD_WREG = 0x41`,
-//!   `CMD_START_STREAMING = 0x43`, `CMD_STOP_STREAMING = 0x45`, `CMD_WGPIO = 0x49`).
+//! Implements the open-source `libmirisdr-5` / Linux `msi2500.c` low-level USB register protocol:
+//! - Device-recipient (`0x40`) vendor control transfers (`CMD_WREG = 0x41`,
+//!   `CMD_START_STREAMING = 0x43`, `CMD_STOP_STREAMING = 0x45`), avoiding `CMD_WGPIO = 0x49`
+//!   which stalls/NAKs EP0 indefinitely on `RSP1A` (`1df7:3000`) and controlling GPIO bits
+//!   via `MSi2500` `reg 0x08` instead.
 //! - Complete `MSi001` fractional-N RF synthesizer (`10 kHz` – `2.0 GHz`, including `< 50 MHz`
 //!   +120 MHz AM upconverter path, VHF, Band III, Band IV/V, and L-Band).
 //! - All four `MSi2500` 1024-byte framed packet unpackers (`252_S16` 14-bit, `336_S16` 12-bit,
@@ -87,6 +89,34 @@ impl MiriPacketFormat {
             Self::Fmt504S16
         }
     }
+}
+
+/// Detects a 512-byte USB Bulk half-frame misalignment on `MSi2500` 1024-byte packets
+/// by checking whether consecutive 1024-byte headers increment their `u32` LE sample counter
+/// at byte offset `512` instead of byte offset `0`.
+pub fn detect_msi2500_512_shift(bytes: &[u8]) -> bool {
+    if bytes.len() < 2560 {
+        return false;
+    }
+    let has_valid_headers = |off: usize| -> bool {
+        let a0 = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        let a1 = u32::from_le_bytes([
+            bytes[off + 1024],
+            bytes[off + 1025],
+            bytes[off + 1026],
+            bytes[off + 1027],
+        ]);
+        let a2 = u32::from_le_bytes([
+            bytes[off + 2048],
+            bytes[off + 2049],
+            bytes[off + 2050],
+            bytes[off + 2051],
+        ]);
+        let d0 = a1.wrapping_sub(a0);
+        let d1 = a2.wrapping_sub(a1);
+        (120..=1024).contains(&d0) && d0 == d1
+    };
+    !has_valid_headers(0) && has_valid_headers(512)
 }
 
 /// Unpacks 1024-byte `MSi2500` USB packets (16-byte sequence header + 1008-byte sample body)
@@ -346,6 +376,16 @@ mod tests {
 
         unpack_msi2500_packets(&frame, MiriPacketFormat::Fmt336S16, &mut iq);
         assert_eq!(iq.len(), 336);
+
+        // Verify 512-byte Bulk half-packet shift detection
+        let mut stream = vec![0x55u8; 512]; // 512-byte half-frame garbage prefix
+        for k in 0..3u32 {
+            let mut blk = vec![0u8; 1024];
+            blk[0..4].copy_from_slice(&(1000 + k * 252).to_le_bytes());
+            stream.extend_from_slice(&blk);
+        }
+        assert!(detect_msi2500_512_shift(&stream));
+        assert!(!detect_msi2500_512_shift(&stream[512..]));
     }
 
     #[test]
@@ -370,12 +410,12 @@ pub mod driver {
     const CMD_WREG: u8 = 0x41;
     const CMD_START_STREAMING: u8 = 0x43;
     const CMD_STOP_STREAMING: u8 = 0x45;
-    const CMD_WGPIO: u8 = 0x49;
 
     pub struct SdrplayUsb {
         pub dev_id: u32,
         pub model_name: &'static str,
         pub sdrplay_flavour: bool,
+        pub prefer_isoc: bool,
         pub use_isoc: bool,
         pub bulk_in_ep: u8,
         pub isoc_in_ep: u8,
@@ -388,54 +428,71 @@ pub mod driver {
 
     impl SdrplayUsb {
         pub async fn open(dev_id: u32, vid: u16, pid: u16, prefer_isoc: bool) -> Result<Self, String> {
-            // Claim interface 0 at default Alt 0 first so any leftover streaming can be stopped cleanly
+            // Claim interface 0 at Alt 0 during register initialization (matches libmirisdr-5 mirisdr_setup)
             let _ = io::open_and_claim(dev_id, 1, 0, 0).await?;
-
-            // Discover and select preferred streaming alternate setting (-3 = Isochronous IN, -2 = Bulk IN)
-            let first_alt = if prefer_isoc { -3 } else { -2 };
-            let second_alt = if prefer_isoc { -2 } else { -3 };
-
-            let claimed = match io::open_and_claim(dev_id, 1, 0, first_alt).await {
-                Ok(c) if (prefer_isoc && c.isoc_in_ep > 0) || (!prefer_isoc && c.bulk_in_ep > 0) => c,
-                _ => io::open_and_claim(dev_id, 1, 0, second_alt).await?,
-            };
-
-            let use_isoc = if prefer_isoc {
-                claimed.isoc_in_ep > 0
-            } else {
-                claimed.bulk_in_ep == 0 && claimed.isoc_in_ep > 0
-            };
 
             let s = Self {
                 dev_id,
                 model_name: variant_name(vid, pid),
                 sdrplay_flavour: vid == 0x1df7 && pid >= 0x2500,
-                use_isoc,
-                // Note: both Isochronous (Alt 1) and Bulk (Alt 3) on MSi2500/RSP use EP 0x81 (1)
-                bulk_in_ep: if claimed.bulk_in_ep > 0 { claimed.bulk_in_ep } else { 1 },
-                isoc_in_ep: if claimed.isoc_in_ep > 0 { claimed.isoc_in_ep } else { 1 },
-                isoc_packet_size: claimed.isoc_packet_size.max(3072),
+                prefer_isoc,
+                use_isoc: prefer_isoc,
+                bulk_in_ep: 1,
+                isoc_in_ep: 1,
+                isoc_packet_size: 3072,
                 format: MiriPacketFormat::Fmt252S16,
                 band: MiriBand::Vhf,
                 reg8: 0xf580,
                 sample_rate_hz: 2_000_000,
             };
 
-            // Ensure any previous streaming session is halted before ADC init (matches mirisdr_setup)
+            // Stop any previous streaming session before ADC init
             let _ = s.ctrl_out(CMD_STOP_STREAMING, 0, 0).await;
             let _ = s.write_reg(0x03, 0x010000).await;
             s.adc_init().await?;
             Ok(s)
         }
 
+        /// Selects the streaming USB alternate setting (`Alt 1` Isochronous or `Alt 3` Bulk on `EP 0x81`)
+        /// right before queueing URBs and issuing `CMD_START_STREAMING` (matches `mirisdr_read_async`).
+        pub async fn select_streaming_alt(&mut self) -> Result<(), String> {
+            let first_alt = if self.prefer_isoc { -3 } else { -2 };
+            let second_alt = if self.prefer_isoc { -2 } else { -3 };
+
+            let claimed = match io::open_and_claim(self.dev_id, 1, 0, first_alt).await {
+                Ok(c)
+                    if (self.prefer_isoc && c.isoc_in_ep > 0)
+                        || (!self.prefer_isoc && c.bulk_in_ep > 0) =>
+                {
+                    c
+                }
+                _ => io::open_and_claim(self.dev_id, 1, 0, second_alt).await?,
+            };
+
+            self.use_isoc = if self.prefer_isoc {
+                claimed.isoc_in_ep > 0
+            } else {
+                claimed.bulk_in_ep == 0 && claimed.isoc_in_ep > 0
+            };
+            if claimed.bulk_in_ep > 0 {
+                self.bulk_in_ep = claimed.bulk_in_ep;
+            }
+            if claimed.isoc_in_ep > 0 {
+                self.isoc_in_ep = claimed.isoc_in_ep;
+            }
+            if claimed.isoc_packet_size > 0 {
+                self.isoc_packet_size = claimed.isoc_packet_size.max(3072);
+            }
+            Ok(())
+        }
+
         async fn ctrl_out(&self, cmd: u8, w_value: u16, w_index: u16) -> Result<(), String> {
-            // Linux kernel `msi2500.c` uses device recipient (`0x40`), which WebUSB permits for
-            // arbitrary 16-bit `wIndex` register words (whereas WebUSB rejects `"endpoint"` when
-            // `wIndex & 0x0f` is non-zero and not a claimed endpoint number).
+            // Linux kernel `msi2500.c` uses device recipient (`0x40`), verified directly on
+            // `SDRplay RSP1A (1df7:3000)` and permitted by WebUSB for all 16-bit `wIndex` values.
             match io::vendor_out(self.dev_id, cmd, w_value, w_index, &[]).await {
                 Ok(()) => Ok(()),
-                Err(e) if (w_index & 0x0f) == 0 => {
-                    io::vendor_ep_out(self.dev_id, cmd, w_value, w_index, &[])
+                Err(e) if w_index == 0 => {
+                    io::vendor_ep_out(self.dev_id, cmd, w_value, 0, &[])
                         .await
                         .or(Err(e))
                 }
@@ -557,11 +614,10 @@ pub mod driver {
             self.write_reg(0x09, reg6).await?;
 
             let bias_bit = if bias_tee { 1u32 << (3 + 8) } else { 0 };
-            let _ = self.write_reg(0x08, self.reg8 | bias_bit).await;
-
-            // RSP1/RSP1A/RSP2 FM & DAB notch GPIO (0x13: bit 0 = DAB, bit 2 = Broadcast FM)
-            let notch_val: u16 = if fm_dab_notch { 0x05 } else { 0x00 };
-            let _ = self.ctrl_out(CMD_WGPIO, (0x13 << 8) | notch_val, 0).await;
+            let notch_mask = if fm_dab_notch { (1u32 << 8) | (1u32 << 10) } else { 0 };
+            let _ = self
+                .write_reg(0x08, (self.reg8 | bias_bit) ^ notch_mask)
+                .await;
             Ok(())
         }
 
