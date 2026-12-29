@@ -543,7 +543,11 @@ impl HardwareController {
             wasm_bindgen_futures::spawn_local(async move {
                 if let Ok(list) = webusb::io::list_paired().await {
                     let mut st = shared.borrow_mut();
-                    if st.selected_usb_id.is_none() {
+                    let sel_still_live = st
+                        .selected_usb_id
+                        .map(|id| list.iter().any(|d| d.id == id))
+                        .unwrap_or(false);
+                    if !sel_still_live {
                         st.selected_usb_id = list.first().map(|d| d.id);
                     }
                     st.paired_usb_devices = list;
@@ -791,14 +795,21 @@ mod wasm_runners {
         shared: &Rc<RefCell<SharedHardwareState>>,
         kind: SourceKind,
     ) -> Result<webusb::UsbDeviceInfo, String> {
-        // Refresh already-granted WebUSB devices first so previously paired dongles work immediately
+        // Replace paired_usb_devices with live browser handles so disconnected/reset IDs never linger
         if let Ok(list) = webusb::io::list_paired().await {
             let mut st = shared.borrow_mut();
-            for d in list {
-                if !st.paired_usb_devices.iter().any(|x| x.id == d.id) {
-                    st.paired_usb_devices.push(d);
-                }
+            let sel_valid = st
+                .selected_usb_id
+                .map(|id| list.iter().any(|d| d.id == id))
+                .unwrap_or(false);
+            if !sel_valid {
+                st.selected_usb_id = list
+                    .iter()
+                    .find(|d| kind.matches_usb_device(d))
+                    .or_else(|| list.first())
+                    .map(|d| d.id);
             }
+            st.paired_usb_devices = list;
         }
         {
             let st = shared.borrow();
@@ -819,6 +830,13 @@ mod wasm_runners {
                 return Ok(matching.clone());
             }
         }
+        request_and_store_usb_device(shared, kind).await
+    }
+
+    async fn request_and_store_usb_device(
+        shared: &Rc<RefCell<SharedHardwareState>>,
+        kind: SourceKind,
+    ) -> Result<webusb::UsbDeviceInfo, String> {
         match webusb::io::request_device(kind.usb_filters_json()).await {
             Ok(dev) => {
                 let id = dev.id;
@@ -839,6 +857,13 @@ mod wasm_runners {
         }
     }
 
+    fn is_stale_usb_handle_error(err: &str) -> bool {
+        let lower = err.to_ascii_lowercase();
+        lower.contains("the device was disconnected")
+            || lower.contains("handle not found")
+            || lower.contains("no device found")
+    }
+
     pub async fn run_webusb_session(
         shared: Rc<RefCell<SharedHardwareState>>,
         settings: SourceSettings,
@@ -847,13 +872,56 @@ mod wasm_runners {
     ) -> Result<(), String> {
         let dev_info = resolve_usb_device(&shared, settings.kind).await?;
         let dev_id = dev_info.id;
-        let res =
-            run_webusb_session_inner(shared, settings, initial_freq_hz, ctx, dev_info).await;
-        if res.is_err() {
-            js_bridge::js_webusb_stop_bulk_stream(dev_id);
-            webusb::io::close(dev_id).await;
+        let res = run_webusb_session_inner(
+            shared.clone(),
+            settings.clone(),
+            initial_freq_hz,
+            ctx.clone(),
+            dev_info,
+        )
+        .await;
+
+        match res {
+            Err(ref err) if is_stale_usb_handle_error(err) => {
+                log::warn!(
+                    "[WebUSB] Stale/disconnected USB handle id={dev_id} ({err}); evicting and prompting re-pair..."
+                );
+                js_bridge::js_webusb_stop_bulk_stream(dev_id);
+                webusb::io::evict(dev_id).await;
+                {
+                    let mut st = shared.borrow_mut();
+                    st.paired_usb_devices.retain(|d| d.id != dev_id);
+                    if st.selected_usb_id == Some(dev_id) {
+                        st.selected_usb_id = None;
+                    }
+                    st.status_message =
+                        "USB device reconnected - select it in Chrome chooser...".to_string();
+                }
+                ctx.request_repaint();
+
+                let fresh_dev = request_and_store_usb_device(&shared, settings.kind).await?;
+                let fresh_id = fresh_dev.id;
+                let retry_res = run_webusb_session_inner(
+                    shared,
+                    settings,
+                    initial_freq_hz,
+                    ctx,
+                    fresh_dev,
+                )
+                .await;
+                if retry_res.is_err() {
+                    js_bridge::js_webusb_stop_bulk_stream(fresh_id);
+                    webusb::io::close(fresh_id).await;
+                }
+                retry_res
+            }
+            Err(_) => {
+                js_bridge::js_webusb_stop_bulk_stream(dev_id);
+                webusb::io::close(dev_id).await;
+                res
+            }
+            Ok(()) => Ok(()),
         }
-        res
     }
 
     async fn run_webusb_session_inner(
@@ -1374,31 +1442,49 @@ mod wasm_runners {
             }
 
             SourceKind::SdrplayUsb => {
-                let mut dev = webusb::sdrplay::driver::SdrplayUsb::open(
-                    dev_id,
-                    vid,
-                    pid,
+                let (mut dev, rebound_dev) = webusb::sdrplay::driver::SdrplayUsb::open(
+                    &dev_info,
                     settings.sdrplay_prefer_isoc,
                 )
                 .await?;
-                dev.set_sample_rate(settings.sample_rate_hz).await?;
+                if let Some(new_dev) = rebound_dev {
+                    let mut st = shared.borrow_mut();
+                    st.paired_usb_devices.retain(|d| d.id != dev_id && d.id != new_dev.id);
+                    st.selected_usb_id = Some(new_dev.id);
+                    st.paired_usb_devices.push(new_dev);
+                }
+                let active_dev_id = dev.dev_id;
+
+                let setup_res: Result<(), String> = async {
+                    dev.set_sample_rate(settings.sample_rate_hz).await?;
+                    dev.set_center_freq(
+                        initial_freq_hz,
+                        settings.sdrplay_antenna_port,
+                        settings.bias_tee,
+                        settings.sdrplay_fm_dab_notch,
+                        settings.sdrplay_lna_enable,
+                    )
+                    .await?;
+                    dev.set_gains_and_notches(
+                        settings.sdrplay_gain_db,
+                        settings.sdrplay_lna_enable,
+                        settings.sdrplay_fm_dab_notch,
+                        settings.bias_tee,
+                        settings.sdrplay_antenna_port,
+                    )
+                    .await?;
+                    dev.log_tuner_lock_status().await;
+                    dev.select_streaming_alt().await?;
+                    Ok(())
+                }
+                .await;
+                if let Err(e) = setup_res {
+                    webusb::io::close(active_dev_id).await;
+                    return Err(e);
+                }
+
                 let mut cur_freq = initial_freq_hz;
                 let mut active_cfg = settings.clone();
-                dev.set_center_freq(
-                    cur_freq,
-                    active_cfg.sdrplay_antenna_port,
-                    active_cfg.bias_tee,
-                )
-                .await?;
-                dev.set_gains_and_notches(
-                    active_cfg.sdrplay_gain_db,
-                    active_cfg.sdrplay_lna_enable,
-                    active_cfg.sdrplay_fm_dab_notch,
-                    active_cfg.bias_tee,
-                )
-                .await?;
-                dev.select_streaming_alt().await?;
-
                 let pkt_fmt = dev.format;
                 let is_bulk_mode = !dev.use_isoc;
                 let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
@@ -1413,8 +1499,14 @@ mod wasm_runners {
                         }
                         let raw_len = incoming.len();
                         rem.extend_from_slice(&incoming);
-                        if is_bulk_mode && webusb::sdrplay::detect_msi2500_512_shift(&rem) {
-                            rem.drain(..512);
+                        if is_bulk_mode {
+                            if let Some(phase) =
+                                webusb::sdrplay::find_msi2500_block_phase(&rem, pkt_fmt)
+                            {
+                                if phase > 0 && phase <= rem.len() {
+                                    rem.drain(..phase);
+                                }
+                            }
                         }
                         let aligned = (rem.len() / 1024) * 1024;
                         if aligned > 0 {
@@ -1436,10 +1528,10 @@ mod wasm_runners {
                     ctx_err.request_repaint();
                 });
 
-                // Submit URBs before CMD_START_STREAMING (matches libmirisdr-5 mirisdr_read_async)
+                // Submit URBs before CMD_START_STREAMING (matches libmirisdr-6 mirisdr_read_async)
                 if dev.use_isoc {
                     js_bridge::js_webusb_start_isoc_stream(
-                        dev.dev_id,
+                        active_dev_id,
                         dev.isoc_in_ep,
                         dev.isoc_packet_size,
                         24,
@@ -1449,7 +1541,7 @@ mod wasm_runners {
                     );
                 } else {
                     js_bridge::js_webusb_start_bulk_stream(
-                        dev.dev_id,
+                        active_dev_id,
                         dev.bulk_in_ep,
                         16_384,
                         6,
@@ -1459,10 +1551,10 @@ mod wasm_runners {
                 }
 
                 if let Err(e) = dev.start_stream().await {
-                    js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                    js_bridge::js_webusb_stop_bulk_stream(active_dev_id);
                     drop(on_usb_chunk);
                     drop(on_usb_err);
-                    webusb::io::close(dev_id).await;
+                    webusb::io::close(active_dev_id).await;
                     return Err(e);
                 }
 
@@ -1473,7 +1565,11 @@ mod wasm_runners {
                     st.running = true;
                     st.active_transport_label =
                         format!("WebUSB {mode_str} ({})", dev.model_name);
-                    st.status_message = format!("Streaming {} via WebUSB", dev.model_name);
+                    st.status_message = if dev.serial.is_empty() {
+                        format!("Streaming {} via WebUSB", dev.model_name)
+                    } else {
+                        format!("Streaming {} [{}]", dev.model_name, dev.serial)
+                    };
                 }
                 ctx.request_repaint();
 
@@ -1494,6 +1590,17 @@ mod wasm_runners {
                                         cur_freq,
                                         active_cfg.sdrplay_antenna_port,
                                         active_cfg.bias_tee,
+                                        active_cfg.sdrplay_fm_dab_notch,
+                                        active_cfg.sdrplay_lna_enable,
+                                    )
+                                    .await;
+                                let _ = dev
+                                    .set_gains_and_notches(
+                                        active_cfg.sdrplay_gain_db,
+                                        active_cfg.sdrplay_lna_enable,
+                                        active_cfg.sdrplay_fm_dab_notch,
+                                        active_cfg.bias_tee,
+                                        active_cfg.sdrplay_antenna_port,
                                     )
                                     .await;
                             }
@@ -1507,6 +1614,8 @@ mod wasm_runners {
                                             cur_freq,
                                             active_cfg.sdrplay_antenna_port,
                                             active_cfg.bias_tee,
+                                            active_cfg.sdrplay_fm_dab_notch,
+                                            active_cfg.sdrplay_lna_enable,
                                         )
                                         .await;
                                 }
@@ -1516,6 +1625,7 @@ mod wasm_runners {
                                         active_cfg.sdrplay_lna_enable,
                                         active_cfg.sdrplay_fm_dab_notch,
                                         active_cfg.bias_tee,
+                                        active_cfg.sdrplay_antenna_port,
                                     )
                                     .await;
                             }
@@ -1524,11 +1634,11 @@ mod wasm_runners {
                     sleep_ms(20).await;
                 }
 
-                js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                js_bridge::js_webusb_stop_bulk_stream(active_dev_id);
                 drop(on_usb_chunk);
                 drop(on_usb_err);
                 let _ = dev.stop_stream().await;
-                webusb::io::close(dev_id).await;
+                webusb::io::close(active_dev_id).await;
                 if let Some(e) = stream_err.borrow_mut().take() {
                     return Err(e);
                 }

@@ -5,6 +5,7 @@ pub mod canvas2d_runner;
 #[cfg(target_arch = "wasm32")]
 pub mod canvas_glyphs;
 pub mod colormaps;
+pub mod debug_log;
 pub mod dsp;
 pub mod freq_manager;
 pub mod geo_presets;
@@ -51,7 +52,7 @@ impl WebHandle {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         console_error_panic_hook::set_once();
-        eframe::WebLogger::init(log::LevelFilter::Info).ok();
+        debug_log::init_logger();
         Self {
             runner: eframe::WebRunner::new(),
             canvas2d: canvas2d_runner::Canvas2dRunner::new(),
@@ -128,6 +129,36 @@ impl WebHandle {
     #[wasm_bindgen]
     pub fn telemetry_json(&self) -> String {
         app::read_latest_telemetry_json()
+    }
+
+    #[wasm_bindgen]
+    pub fn debug_log_text(&self) -> String {
+        debug_log::format_plain_text(debug_log::DebugLevel::Debug, "")
+    }
+
+    #[wasm_bindgen]
+    pub fn debug_log_json(&self) -> String {
+        debug_log::entries_json()
+    }
+
+    #[wasm_bindgen]
+    pub fn diagnostic_report(&self) -> String {
+        debug_log::build_diagnostic_report(
+            &app::read_latest_telemetry_json(),
+            &hardware::js_bridge::js_env_summary(),
+            debug_log::DebugLevel::Debug,
+            "",
+        )
+    }
+
+    #[wasm_bindgen]
+    pub fn clear_debug_log(&self) {
+        debug_log::clear_entries();
+    }
+
+    #[wasm_bindgen]
+    pub fn set_debug_log_detached(&self, detached: bool) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::SetDebugLogDetached(detached));
     }
 
     #[wasm_bindgen]

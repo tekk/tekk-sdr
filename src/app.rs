@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use web_time::Instant;
 
 use crate::audio::{AudioOutputEngine, AudioSettings};
+use crate::debug_log::{self, DebugLogSettings};
 use crate::dsp::demod::DemodConfig;
 use crate::dsp::DspPipeline;
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
@@ -13,6 +14,7 @@ use crate::geo_presets::GeoLocationInfo;
 use crate::hardware::{js_bridge, HardwareController, SourceKind, SourceSettings};
 use crate::recorder::{RecordMode, WavRecorder};
 use crate::theme;
+use crate::ui::debug_log_panel::{show_detached_debug_log_window, DebugLogUiActions};
 use crate::ui::sidebar::{show_sidebar, SidebarCollapseState};
 use crate::ui::spectrum::{show_spectrum, DisplaySettings, SpectrumInteractionState};
 use crate::ui::top_bar::{show_top_bar, TopBarState};
@@ -45,6 +47,8 @@ pub struct TelemetrySnapshot {
     pub detected_location: String,
     pub verified_sources: String,
     pub bookmark_count: usize,
+    pub debug_log_entries: usize,
+    pub debug_log_errors: u64,
 }
 
 pub enum ExternalControlCmd {
@@ -53,6 +57,7 @@ pub enum ExternalControlCmd {
     TuneVfo(u64),
     Start,
     Stop,
+    SetDebugLogDetached(bool),
 }
 
 thread_local! {
@@ -92,6 +97,8 @@ struct PersistedState {
     audio: AudioSettings,
     display: DisplaySettings,
     freq_mgr: FrequencyManagerState,
+    #[serde(default)]
+    debug_log: DebugLogSettings,
 }
 
 impl Default for PersistedState {
@@ -106,6 +113,7 @@ impl Default for PersistedState {
             audio: AudioSettings::default(),
             display: DisplaySettings::default(),
             freq_mgr: FrequencyManagerState::default(),
+            debug_log: DebugLogSettings::default(),
         }
     }
 }
@@ -121,6 +129,7 @@ pub struct TekkSdrApp {
     display_cfg: DisplaySettings,
     freq_mgr: FrequencyManagerState,
     recorder: WavRecorder,
+    debug_log_cfg: DebugLogSettings,
 
     hardware: HardwareController,
     dsp: DspPipeline,
@@ -146,12 +155,14 @@ impl TekkSdrApp {
         egui_ctx: &egui::Context,
         storage: Option<&dyn eframe::Storage>,
     ) -> Self {
+        debug_log::init_logger();
         theme::apply_sdrpp_dark_theme(egui_ctx);
 
         let mut persisted: PersistedState = storage
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
         persisted.source.sanitize();
+        js_bridge::js_set_usb_verbose_trace(persisted.debug_log.verbose_usb_transfers);
 
         let mut audio = AudioOutputEngine::default();
         audio.settings = persisted.audio;
@@ -170,6 +181,7 @@ impl TekkSdrApp {
             display_cfg: persisted.display,
             freq_mgr: persisted.freq_mgr,
             recorder: WavRecorder::default(),
+            debug_log_cfg: persisted.debug_log,
             hardware: HardwareController::new(),
             dsp,
             audio,
@@ -261,8 +273,32 @@ impl TekkSdrApp {
             audio: self.audio.settings.clone(),
             display: self.display_cfg.clone(),
             freq_mgr: self.freq_mgr.clone(),
+            debug_log: self.debug_log_cfg.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &state);
+    }
+
+    fn apply_debug_log_actions(&self, ctx: &egui::Context, act: DebugLogUiActions) {
+        if !act.copy_report && !act.download_log {
+            return;
+        }
+        let report = debug_log::build_diagnostic_report(
+            &read_latest_telemetry_json(),
+            &js_bridge::js_env_summary(),
+            self.debug_log_cfg.min_level,
+            &self.debug_log_cfg.filter_text,
+        );
+        if act.copy_report {
+            ctx.copy_text(report.clone());
+            js_bridge::js_copy_to_clipboard(&report);
+            log::info!("[App] Copied diagnostic report ({} B) to clipboard", report.len());
+        }
+        if act.download_log {
+            let tag = js_bridge::js_timestamp_tag();
+            let fname = format!("tekksdr_debug_{tag}.log");
+            js_bridge::js_download_file(&fname, "text/plain;charset=utf-8", report.as_bytes());
+            log::info!("[App] Downloaded diagnostic log {fname} ({} B)", report.len());
+        }
     }
 
     fn refresh_geo_frequencies(&mut self, ctx: &egui::Context) {
@@ -396,6 +432,9 @@ impl TekkSdrApp {
                         self.hardware.stop();
                     }
                 }
+                ExternalControlCmd::SetDebugLogDetached(detached) => {
+                    self.debug_log_cfg.detached = detached;
+                }
             }
             ctx.request_repaint();
         }
@@ -511,6 +550,8 @@ impl TekkSdrApp {
                 detected_location: self.freq_mgr.detected_location.clone(),
                 verified_sources: self.freq_mgr.verified_sources_summary.clone(),
                 bookmark_count: self.freq_mgr.bookmarks.len(),
+                debug_log_entries: debug_log::counts().0,
+                debug_log_errors: debug_log::counts().2,
             }
         };
         if let Ok(json) = serde_json::to_string(&snap) {
@@ -660,6 +701,7 @@ impl TekkSdrApp {
                     &mut self.display_cfg,
                     &mut self.freq_mgr,
                     &mut self.recorder,
+                    &mut self.debug_log_cfg,
                     self.vfo_freq_hz,
                     is_mobile,
                     is_portrait,
@@ -717,6 +759,7 @@ impl TekkSdrApp {
             if act.stop_recording {
                 self.stop_and_download_recording();
             }
+            self.apply_debug_log_actions(&ctx, act.debug_log);
         }
 
         // ====================================================================
@@ -838,6 +881,18 @@ impl TekkSdrApp {
                     }
                 }
             });
+
+        let (transport_lbl, bps) = {
+            let st = self.hardware.shared.borrow();
+            (st.active_transport_label.clone(), st.bytes_per_sec)
+        };
+        let detached_dbg_act = show_detached_debug_log_window(
+            &ctx,
+            &mut self.debug_log_cfg,
+            &transport_lbl,
+            bps,
+        );
+        self.apply_debug_log_actions(&ctx, detached_dbg_act);
 
         if is_software_renderer && !self.software_warning_dismissed {
             self.show_software_renderer_warning_dialog(&ctx);

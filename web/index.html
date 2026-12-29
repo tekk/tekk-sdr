@@ -115,6 +115,18 @@
         // Prevent right-click browser menu on canvas so right-click works natively like SDR++ (VFO digit decrement, panning)
         canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
+        window.addEventListener("error", (ev) => {
+            if (typeof globalThis.__tekksdr_js_log === "function") {
+                globalThis.__tekksdr_js_log("ERR", "Window", `${ev.message || "Unhandled error"} (${ev.filename || ""}:${ev.lineno || 0})`);
+            }
+        });
+        window.addEventListener("unhandledrejection", (ev) => {
+            if (typeof globalThis.__tekksdr_js_log === "function") {
+                const reason = ev.reason?.message || String(ev.reason || "Unhandled rejection");
+                globalThis.__tekksdr_js_log("ERR", "Promise", reason);
+            }
+        });
+
         async function boot() {
             try {
                 statusEl.textContent = "Loading WebAssembly module...";
