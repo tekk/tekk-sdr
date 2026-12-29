@@ -20,6 +20,7 @@ use crate::hardware::{HardwareController, SourceKind, SourceSettings};
 use crate::recorder::{RecordMode, WavRecorder, WavSampleFormat};
 use crate::theme::{self, sdrpp_module_section};
 use crate::ui::debug_log_panel::{show_debug_log_sidebar_section, DebugLogUiActions};
+use crate::ui::icons::{self, IconGlyph};
 use crate::ui::spectrum::DisplaySettings;
 
 fn default_true_open() -> bool {
@@ -97,11 +98,7 @@ pub fn show_sidebar(
                     .color(theme::ACCENT_CYAN),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("✕ Spectrum").strong().color(Color32::WHITE))
-                            .fill(theme::ACCENT_BLUE),
-                    )
+                if icons::icon_text_button(ui, IconGlyph::Cross, "Spectrum", false, true)
                     .clicked()
                 {
                     actions.close_mobile_drawer = true;
@@ -474,8 +471,14 @@ pub fn show_sidebar(
                 });
 
                 ui.horizontal(|ui| {
-                    let mute_lbl = if audio.settings.muted { "🔇" } else { "🔊" };
-                    if ui.button(mute_lbl).on_hover_text("Toggle Mute").clicked() {
+                    if icons::speaker_button(ui, audio.settings.muted, egui::vec2(28.0, 20.0))
+                        .on_hover_text(if audio.settings.muted {
+                            "Unmute Audio"
+                        } else {
+                            "Mute Audio"
+                        })
+                        .clicked()
+                    {
                         audio.settings.muted = !audio.settings.muted;
                     }
                     ui.add(
@@ -610,15 +613,15 @@ pub fn show_sidebar(
                                 .color(theme::ACCENT_CYAN),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(
-                                    !freq_mgr.locating_in_progress,
-                                    egui::Button::new("↻").small(),
-                                )
-                                .on_hover_text(
-                                    "Detect approximate location and populate local frequencies",
-                                )
-                                .clicked()
+                            if icons::refresh_button(
+                                ui,
+                                egui::vec2(22.0, 18.0),
+                                !freq_mgr.locating_in_progress,
+                            )
+                            .on_hover_text(
+                                "Detect approximate location and populate local frequencies",
+                            )
+                            .clicked()
                             {
                                 actions.refresh_geo_frequencies = true;
                             }
@@ -972,22 +975,27 @@ pub fn show_sidebar(
                     ui.add_space(3.0);
                     ui.horizontal(|ui| {
                         if !recorder.is_recording {
-                            let btn = egui::Button::new(
-                                RichText::new("● Record").strong().color(theme::STOP_RED),
-                            );
-                            if ui.add(btn).clicked() {
+                            if icons::icon_text_button(
+                                ui,
+                                IconGlyph::RecordCircle,
+                                "Record",
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
                                 actions.start_recording = true;
                             }
-                        } else {
-                            let btn = egui::Button::new(
-                                RichText::new("⏹ Stop & Download WAV")
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(theme::STOP_RED);
-                            if ui.add(btn).clicked() {
-                                actions.stop_recording = true;
-                            }
+                        } else if icons::icon_text_button(
+                            ui,
+                            IconGlyph::StopSquare,
+                            "Stop & Download WAV",
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            actions.stop_recording = true;
                         }
 
                         let secs = recorder.duration_secs();
@@ -1085,12 +1093,9 @@ fn show_webusb_controls(
         {
             hardware.pair_usb_device(cfg.kind);
         }
-        let refresh_resp = ui
-            .add_enabled(
-                !is_running && supported,
-                egui::Button::new("↻").min_size(egui::vec2(24.0, 0.0)),
-            )
-            .on_hover_text("Refresh paired WebUSB devices");
+        let refresh_resp =
+            icons::refresh_button(ui, egui::vec2(24.0, 20.0), !is_running && supported)
+                .on_hover_text("Refresh paired WebUSB devices");
         if refresh_resp.clicked() {
             hardware.refresh_paired_usb();
         }
@@ -1099,7 +1104,7 @@ fn show_webusb_controls(
             refresh_resp.rect.width().max(24.0),
             refresh_resp.rect.height().max(20.0),
         );
-        if draw_disconnect_usb_button(ui, btn_size, can_disconnect)
+        if icons::cross_button(ui, btn_size, can_disconnect)
             .on_hover_text("Disconnect WebUSB device")
             .clicked()
         {
@@ -1489,11 +1494,7 @@ fn show_funcube_audio_controls(
         {
             hardware.pair_funcube_hid();
         }
-        if ui
-            .add_enabled(
-                !is_running,
-                egui::Button::new("↻").min_size(egui::vec2(24.0, 0.0)),
-            )
+        if icons::refresh_button(ui, egui::vec2(24.0, 20.0), !is_running)
             .on_hover_text("Refresh USB stereo audio IQ input devices")
             .clicked()
         {
@@ -1642,13 +1643,13 @@ fn show_lna_permission_bar(
                         .strong()
                         .color(theme::PLAY_GREEN),
                 );
-                if ui
-                    .add_enabled(
-                        !is_running && !lna_requesting,
-                        egui::Button::new("↻").min_size(egui::vec2(22.0, 0.0)),
-                    )
-                    .on_hover_text("Re-check Chrome Local Network Access permission")
-                    .clicked()
+                if icons::refresh_button(
+                    ui,
+                    egui::vec2(22.0, 18.0),
+                    !is_running && !lna_requesting,
+                )
+                .on_hover_text("Re-check Chrome Local Network Access permission")
+                .clicked()
                 {
                     hardware.refresh_lna_permissions();
                 }
@@ -1662,13 +1663,13 @@ fn show_lna_permission_bar(
                         .strong()
                         .color(theme::STOP_RED),
                 );
-                if ui
-                    .add_enabled(
-                        !is_running && !lna_requesting,
-                        egui::Button::new("↻").min_size(egui::vec2(22.0, 0.0)),
-                    )
-                    .on_hover_text("Re-check Chrome Local Network Access permission")
-                    .clicked()
+                if icons::refresh_button(
+                    ui,
+                    egui::vec2(22.0, 18.0),
+                    !is_running && !lna_requesting,
+                )
+                .on_hover_text("Re-check Chrome Local Network Access permission")
+                .clicked()
                 {
                     hardware.refresh_lna_permissions();
                 }
@@ -1700,13 +1701,13 @@ fn show_lna_permission_bar(
                 {
                     hardware.request_local_network_access(cfg, ui.ctx().clone());
                 }
-                if ui
-                    .add_enabled(
-                        !is_running && !lna_requesting,
-                        egui::Button::new("↻").min_size(egui::vec2(22.0, 0.0)),
-                    )
-                    .on_hover_text("Refresh Chrome Local Network Access status")
-                    .clicked()
+                if icons::refresh_button(
+                    ui,
+                    egui::vec2(22.0, 18.0),
+                    !is_running && !lna_requesting,
+                )
+                .on_hover_text("Refresh Chrome Local Network Access status")
+                .clicked()
                 {
                     hardware.refresh_lna_permissions();
                 }
@@ -1882,34 +1883,6 @@ fn draw_stereo_vu_bar(ui: &mut Ui, label: &str, level: f32) {
             ui.painter().rect_filled(fill, CornerRadius::ZERO, col);
         }
     });
-}
-
-fn draw_disconnect_usb_button(ui: &mut Ui, size: egui::Vec2, enabled: bool) -> egui::Response {
-    ui.add_enabled_ui(enabled, |ui| {
-        let resp = ui.add(egui::Button::new("").min_size(size));
-        let fg = if enabled && resp.hovered() && !resp.is_pointer_button_down_on() {
-            theme::STOP_RED
-        } else {
-            ui.style().interact(&resp).fg_stroke.color
-        };
-        let stroke = Stroke::new(1.65, fg);
-        let c = resp.rect.center();
-        let r = 4.0;
-        let p = ui.painter();
-
-        // Symmetrical abort cross (✕)
-        p.line_segment(
-            [egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)],
-            stroke,
-        );
-        p.line_segment(
-            [egui::pos2(c.x - r, c.y + r), egui::pos2(c.x + r, c.y - r)],
-            stroke,
-        );
-
-        resp
-    })
-    .inner
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
