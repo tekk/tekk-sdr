@@ -67,18 +67,18 @@ impl SourceKind {
 
     pub fn label(self) -> &'static str {
         match self.sanitize() {
-            SourceKind::RtlSdrUsb => "RTL-SDR (WebUSB)",
-            SourceKind::Rx888Usb => "RX-888 / MkII / SDDC (WebUSB)",
-            SourceKind::SdrplayUsb => "SDRplay RSP / Mirics (WebUSB)",
-            SourceKind::AirspyUsb => "Airspy R2 / Mini (WebUSB)",
-            SourceKind::AirspyHfUsb => "Airspy HF+ / Discovery (WebUSB)",
-            SourceKind::HackRfUsb => "HackRF One (WebUSB)",
-            SourceKind::PlutoSdrUsb => "ADALM-Pluto (WebUSB)",
-            SourceKind::BladeRfUsb => "Nuand bladeRF 1.0 / 2.0 (WebUSB)",
-            SourceKind::LimeSdrUsb => "LimeSDR USB / Mini (WebUSB)",
+            SourceKind::RtlSdrUsb => "RTL-SDR",
+            SourceKind::Rx888Usb => "RX-888 / MkII / SDDC",
+            SourceKind::SdrplayUsb => "SDRplay RSP / Mirics",
+            SourceKind::AirspyUsb => "Airspy R2 / Mini",
+            SourceKind::AirspyHfUsb => "Airspy HF+ / Discovery",
+            SourceKind::HackRfUsb => "HackRF One",
+            SourceKind::PlutoSdrUsb => "ADALM-Pluto",
+            SourceKind::BladeRfUsb => "Nuand bladeRF 1.0 / 2.0",
+            SourceKind::LimeSdrUsb => "LimeSDR USB / Mini",
             SourceKind::FuncubeAudioUsb => "FUNcube / USB Audio IQ (WebHID)",
             SourceKind::WebSocketIq => "WebSocket IQ (ws:// / wss://)",
-            SourceKind::LegacyRemoved => "RTL-SDR (WebUSB)",
+            SourceKind::LegacyRemoved => "RTL-SDR",
         }
     }
 
