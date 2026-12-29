@@ -339,10 +339,8 @@ static LOGGER: TekkSdrLogger = TekkSdrLogger;
 impl log::Log for TekkSdrLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         let target = metadata.target();
-        // Keep internal glow/eframe shader spam quiet while logging all TekkSDR debug events
-        if (target.starts_with("eframe") || target.starts_with("egui_glow") || target.starts_with("egui"))
-            && metadata.level() > log::Level::Info
-        {
+        // Keep internal epaint/egui/eframe/winit/glow debug chatter quiet while logging all TekkSDR debug events
+        if !target.starts_with("tekksdr") && metadata.level() > log::Level::Info {
             return false;
         }
         metadata.level() <= log::Level::Debug
@@ -371,18 +369,18 @@ impl log::Log for TekkSdrLogger {
 }
 
 pub fn init_logger() {
-    let _ = boot_instant();
-    if log::set_logger(&LOGGER).is_ok() {
-        log::set_max_level(log::LevelFilter::Debug);
-    }
+    static INIT_ONCE: OnceLock<()> = OnceLock::new();
+    INIT_ONCE.get_or_init(|| {
+        let _ = boot_instant();
+        if log::set_logger(&LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Debug);
+        }
 
-    #[cfg(target_arch = "wasm32")]
-    {
-        use wasm_bindgen::closure::Closure;
-        use wasm_bindgen::JsCast;
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::closure::Closure;
+            use wasm_bindgen::JsCast;
 
-        static HOOK_ONCE: OnceLock<()> = OnceLock::new();
-        HOOK_ONCE.get_or_init(|| {
             let cb = Closure::<dyn Fn(String, String, String)>::new(
                 |level: String, subsystem: String, msg: String| {
                     record_entry(DebugLevel::from_str_tag(&level), &subsystem, msg);
@@ -390,14 +388,14 @@ pub fn init_logger() {
             );
             crate::hardware::js_bridge::js_register_log_hook(cb.as_ref().unchecked_ref());
             cb.forget();
-        });
-    }
+        }
 
-    record_entry(
-        DebugLevel::Info,
-        "App",
-        "TekkSDR structured debug logger ready",
-    );
+        record_entry(
+            DebugLevel::Info,
+            "App",
+            "TekkSDR structured debug logger ready",
+        );
+    });
 }
 
 #[cfg(test)]
