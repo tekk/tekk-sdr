@@ -202,4 +202,24 @@ impl WebHandle {
     pub fn stop_stream(&self) {
         app::enqueue_external_cmd(app::ExternalControlCmd::Stop);
     }
+
+    #[wasm_bindgen]
+    pub fn start_ism_decode(&self) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::StartIsmDecode);
+    }
+
+    #[wasm_bindgen]
+    pub fn stop_ism_decode(&self) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::StopIsmDecode);
+    }
+
+    #[wasm_bindgen]
+    pub fn set_ism_detached(&self, detached: bool) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::SetIsmDetached(detached));
+    }
+
+    #[wasm_bindgen]
+    pub fn inject_ism_test_burst(&self) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::InjectIsmSelfTest);
+    }
 }

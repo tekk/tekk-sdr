@@ -3,6 +3,7 @@ pub mod demod;
 pub mod fft;
 pub mod filters;
 pub mod rds;
+pub mod rtl433;
 
 use std::collections::VecDeque;
 
@@ -18,6 +19,7 @@ const MAX_FFT_HISTORY: usize = 65_536;
 pub struct DspPipeline {
     pub spectrum: SpectrumEngine,
     pub demod: Demodulator,
+    pub ism: rtl433::IsmDecoderEngine,
     nco: Nco,
     decimator: ComplexFirDecimator,
     fft_history: VecDeque<Complex32>,
@@ -35,6 +37,7 @@ impl Default for DspPipeline {
         Self {
             spectrum: SpectrumEngine::new(8192, FftWindow::BlackmanHarris),
             demod: Demodulator::default(),
+            ism: rtl433::IsmDecoderEngine::default(),
             nco: Nco::new(0.0, 2_400_000.0),
             decimator: ComplexFirDecimator::new(2_400_000.0, 240_000.0),
             fft_history: VecDeque::with_capacity(MAX_FFT_HISTORY),
@@ -64,6 +67,7 @@ impl DspPipeline {
         mut chunk: Vec<Complex32>,
         sdr_sample_rate: f64,
         vfo_offset_hz: f64,
+        vfo_freq_hz: u64,
         demod_cfg: &DemodConfig,
         audio_sample_rate: f32,
         recorder: &mut WavRecorder,
@@ -83,6 +87,17 @@ impl DspPipeline {
 
         // 1. Baseband IQ recording tap
         recorder.push_baseband_iq(&chunk);
+
+        // 1b. Independent 250 kS/s rtl_433 ISM Sub-GHz OOK/FSK decoder tap (zero cost when stopped)
+        if self.ism.running {
+            self.ism.ingest_iq(
+                &chunk,
+                sdr_sample_rate,
+                vfo_offset_hz,
+                vfo_freq_hz,
+                &crate::hardware::js_bridge::js_iso_local_time,
+            );
+        }
 
         // 2. Maintain bounded FFT history window
         if chunk.len() >= MAX_FFT_HISTORY {
@@ -206,6 +221,7 @@ mod tests {
             iq,
             sr,
             carrier_offset,
+            100_100_000,
             &cfg,
             48_000.0,
             &mut recorder,
