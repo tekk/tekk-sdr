@@ -8,6 +8,7 @@ pub mod plutosdr;
 pub mod rtlsdr;
 pub mod rx888;
 pub mod sdrplay;
+pub mod sdrplay_fw;
 
 use serde::{Deserialize, Serialize};
 
@@ -26,21 +27,27 @@ pub struct UsbDeviceInfo {
 
 impl UsbDeviceInfo {
     pub fn display_label(&self) -> String {
+        let base_name = if self.product_name.is_empty() || self.product_name == "USB SDR Device" {
+            if sdrplay::matches_vid_pid(self.vendor_id, self.product_id) {
+                sdrplay::variant_name(self.vendor_id, self.product_id)
+            } else {
+                "USB SDR Device"
+            }
+        } else {
+            self.product_name.as_str()
+        };
+
         if self.serial_number.is_empty() {
             format!(
                 "{} ({:04x}:{:04x})",
-                self.product_name, self.vendor_id, self.product_id
+                base_name, self.vendor_id, self.product_id
             )
         } else {
             format!(
                 "{} [{}] ({:04x}:{:04x})",
-                self.product_name, self.serial_number, self.vendor_id, self.serial_number_or_pid()
+                base_name, self.serial_number, self.vendor_id, self.product_id
             )
         }
-    }
-
-    fn serial_number_or_pid(&self) -> u16 {
-        self.product_id
     }
 }
 
@@ -165,6 +172,10 @@ pub mod io {
 
     pub async fn close(dev_id: u32) {
         let _ = js_bridge::js_webusb_close(dev_id).await;
+    }
+
+    pub async fn evict(dev_id: u32) {
+        let _ = js_bridge::js_webusb_evict(dev_id).await;
     }
 
     pub async fn disconnect(dev_id: u32) {

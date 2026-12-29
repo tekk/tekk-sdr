@@ -890,9 +890,26 @@ async def handle_api_health(_request: web.Request) -> web.Response:
         {
             "ok": True,
             "service": "tekksdr-local-gateway",
-            "endpoints": ["/ws/usrp", "/ws/tcp", "/ws/rtlsdr"],
+            "endpoints": ["/ws/usrp", "/ws/tcp", "/ws/rtlsdr", "/api/client-log"],
         }
     )
+
+
+async def handle_api_client_log(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+        lvl = str(payload.get("level", "INF")).upper()
+        sub = str(payload.get("subsystem", "Client"))
+        msg = str(payload.get("message", ""))
+        if lvl == "ERR":
+            log.error("[Browser %s] %s", sub, msg)
+        elif lvl == "WRN":
+            log.warning("[Browser %s] %s", sub, msg)
+        else:
+            log.info("[Browser %s] %s", sub, msg)
+    except Exception:
+        pass
+    return web.Response(status=204)
 
 
 def main():
@@ -903,6 +920,8 @@ def main():
 
     app = web.Application(middlewares=[lna_cors_middleware])
     app.router.add_get("/api/health", handle_api_health)
+    app.router.add_post("/api/client-log", handle_api_client_log)
+    app.router.add_post("/demo/api/client-log", handle_api_client_log)
     app.router.add_get("/api/rf-context", handle_api_rf_context)
     app.router.add_get("/demo/api/rf-context", handle_api_rf_context)
     app.router.add_get("/api/repeaters", handle_api_repeaters)

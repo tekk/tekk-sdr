@@ -1,5 +1,6 @@
 //! Browser capability bindings for WebAudio (AudioWorklet), WebUSB,
-//! Chrome Local Network Access + WebSocket IQ streaming, and WAV file downloads.
+//! Chrome Local Network Access + WebSocket IQ streaming, structured diagnostic logging,
+//! and WAV / log file downloads.
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_imp {
@@ -9,9 +10,95 @@ mod wasm_imp {
 const usbDevices = new Map();
 const usbStreams = new Map();
 let nextUsbId = 1;
+let usbHotplugBound = false;
+let usbVerboseTrace = true;
+let usbRapidBurstCount = 0;
+let usbRapidBurstLastReq = -1;
 
 const netConns = new Map();
 let nextNetId = 1;
+
+let wasmLogHook = null;
+const earlyLogQueue = [];
+
+function hex16(v) {
+    return '0x' + ((v >>> 0) & 0xffff).toString(16).padStart(4, '0');
+}
+function hex8(v) {
+    return '0x' + ((v >>> 0) & 0xff).toString(16).padStart(2, '0');
+}
+function describeUsbDev(dev) {
+    if (!dev) return 'null';
+    const vid = ((dev.vendorId >>> 0) & 0xffff).toString(16).padStart(4, '0');
+    const pid = ((dev.productId >>> 0) & 0xffff).toString(16).padStart(4, '0');
+    const sn = dev.serialNumber ? ` SN=${dev.serialNumber}` : '';
+    const name = dev.productName ? ` "${dev.productName}"` : '';
+    return `${vid}:${pid}${name}${sn}`;
+}
+
+function maybeForwardDevServerLog(level, subsystem, message) {
+    if (level !== 'ERR' && level !== 'WRN') return;
+    try {
+        const host = typeof location !== 'undefined' ? (location.hostname || '') : '';
+        if (host !== 'localhost' && host !== '127.0.0.1' && !host.endsWith('.localhost')) return;
+        const payload = JSON.stringify({ level, subsystem, message, ts: Date.now() });
+        if (navigator?.sendBeacon) {
+            navigator.sendBeacon('./api/client-log', new Blob([payload], { type: 'application/json' }));
+        }
+    } catch (_) {}
+}
+
+export function js_console_mirror(level, subsystem, message) {
+    const tag = `[TekkSDR ${subsystem}] ${message}`;
+    if (level === 'ERR') console.error(tag);
+    else if (level === 'WRN') console.warn(tag);
+    else if (level === 'INF') console.info(tag);
+    else console.debug(tag);
+    maybeForwardDevServerLog(level, subsystem, message);
+}
+
+function tekksdrLog(level, subsystem, message) {
+    js_console_mirror(level, subsystem, message);
+    if (wasmLogHook) {
+        try {
+            wasmLogHook(level, subsystem, message);
+        } catch (_) {}
+    } else {
+        if (earlyLogQueue.length < 256) {
+            earlyLogQueue.push([level, subsystem, message]);
+        }
+    }
+}
+globalThis.__tekksdr_js_log = tekksdrLog;
+
+export function js_register_log_hook(fn) {
+    wasmLogHook = fn;
+    while (earlyLogQueue.length > 0) {
+        const [lvl, sub, msg] = earlyLogQueue.shift();
+        try { wasmLogHook(lvl, sub, msg); } catch (_) {}
+    }
+}
+
+export function js_set_usb_verbose_trace(enabled) {
+    usbVerboseTrace = Boolean(enabled);
+    tekksdrLog('INF', 'WebUSB', `Verbose USB control transfer tracing ${usbVerboseTrace ? 'enabled' : 'disabled'}`);
+}
+
+export function js_env_summary() {
+    const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || 'unknown') : 'unknown';
+    const url = typeof location !== 'undefined' ? (location.href || '') : '';
+    const webusb = Boolean(globalThis.navigator && globalThis.navigator.usb);
+    const webhid = Boolean(globalThis.navigator && globalThis.navigator.hid);
+    return `url=${url} webusb=${webusb} webhid=${webhid} ua="${ua}"`;
+}
+
+export function js_copy_to_clipboard(text) {
+    try {
+        if (globalThis.navigator?.clipboard?.writeText) {
+            globalThis.navigator.clipboard.writeText(text).catch(() => {});
+        }
+    } catch (_) {}
+}
 
 let audioState = {
     ctx: null,
@@ -116,7 +203,7 @@ export async function js_audio_init() {
                 audioState.node = node;
                 audioState.usingWorklet = true;
             } catch (e) {
-                console.warn('[TekkSDR] AudioWorklet fallback to ScriptProcessor:', e);
+                tekksdrLog('WRN', 'Audio', `AudioWorklet fallback to ScriptProcessor: ${e?.message || e}`);
             }
         }
 
@@ -156,6 +243,11 @@ export async function js_audio_init() {
         if (ctx.state === 'suspended') {
             try { await ctx.resume(); } catch (_) {}
         }
+        tekksdrLog(
+            'INF',
+            'Audio',
+            `Initialized WebAudio (${audioState.sampleRate} Hz, ${audioState.usingWorklet ? 'AudioWorklet' : 'ScriptProcessor'}, state=${ctx.state})`
+        );
         return audioState.sampleRate;
     } finally {
         audioState.starting = false;
@@ -199,7 +291,31 @@ export function js_webusb_supported() {
     return Boolean(globalThis.navigator && globalThis.navigator.usb);
 }
 
+function ensureUsbHotplugListeners() {
+    if (usbHotplugBound || !js_webusb_supported()) return;
+    usbHotplugBound = true;
+    try {
+        navigator.usb.addEventListener('connect', (ev) => {
+            if (ev && ev.device) {
+                const info = registerUsbDevice(ev.device);
+                tekksdrLog('INF', 'WebUSB', `USB hotplug connect: id=${info.id} ${describeUsbDev(ev.device)}`);
+            }
+        });
+        navigator.usb.addEventListener('disconnect', (ev) => {
+            const dead = ev ? ev.device : null;
+            for (const [id, existing] of usbDevices.entries()) {
+                if (existing === dead) {
+                    js_webusb_stop_bulk_stream(id);
+                    usbDevices.delete(id);
+                    tekksdrLog('WRN', 'WebUSB', `USB disconnect: evicted stale handle id=${id} (${describeUsbDev(dead)})`);
+                }
+            }
+        });
+    } catch (_) {}
+}
+
 function registerUsbDevice(dev) {
+    ensureUsbHotplugListeners();
     for (const [id, existing] of usbDevices.entries()) {
         if (existing === dev) {
             return {
@@ -226,9 +342,22 @@ function registerUsbDevice(dev) {
 
 export async function js_webusb_list_paired() {
     if (!js_webusb_supported()) return JSON.stringify([]);
+    ensureUsbHotplugListeners();
     const devs = await navigator.usb.getDevices();
+    // Prune any cached USBDevice handles that disconnected or rebooted off the bus
+    for (const [id, cached] of Array.from(usbDevices.entries())) {
+        if (!devs.includes(cached)) {
+            js_webusb_stop_bulk_stream(id);
+            usbDevices.delete(id);
+            tekksdrLog('DBG', 'WebUSB', `Pruned disconnected USB handle id=${id} (${describeUsbDev(cached)})`);
+        }
+    }
     const list = devs.map(registerUsbDevice);
-    console.info('[TekkSDR WebUSB] Authorized USB devices:', list);
+    tekksdrLog(
+        'INF',
+        'WebUSB',
+        `Enumerated ${list.length} authorized WebUSB device(s): ${list.map((d) => `#${d.id}=${d.vendorId.toString(16).padStart(4,'0')}:${d.productId.toString(16).padStart(4,'0')}${d.serialNumber ? '[' + d.serialNumber + ']' : ''}`).join(', ') || 'none'}`
+    );
     return JSON.stringify(list);
 }
 
@@ -236,19 +365,38 @@ export async function js_webusb_request_device(filtersJson) {
     if (!js_webusb_supported()) {
         throw new Error('WebUSB is not available in this browser (use Chromium/Chrome/Edge over HTTPS or localhost).');
     }
+    ensureUsbHotplugListeners();
     const filters = JSON.parse(filtersJson);
-    console.info('[TekkSDR WebUSB] Requesting USB device with filters:', filters);
-    const dev = await navigator.usb.requestDevice({ filters });
-    const info = registerUsbDevice(dev);
-    console.info('[TekkSDR WebUSB] Paired device:', info);
-    return JSON.stringify(info);
+    tekksdrLog('INF', 'WebUSB', `Opening WebUSB device chooser (${filters.length} VID/PID filters)...`);
+    try {
+        const dev = await navigator.usb.requestDevice({ filters });
+        const info = registerUsbDevice(dev);
+        tekksdrLog('INF', 'WebUSB', `Paired USB device id=${info.id}: ${describeUsbDev(dev)}`);
+        return JSON.stringify(info);
+    } catch (err) {
+        tekksdrLog('WRN', 'WebUSB', `Device chooser closed/failed: ${err?.name || ''} ${err?.message || err}`);
+        throw err;
+    }
 }
 
 export async function js_webusb_open_and_claim(devId, configValue, preferredInterface, altSetting) {
     const dev = usbDevices.get(devId);
-    if (!dev) throw new Error('USB device handle not found. Pair the device first.');
+    if (!dev) {
+        tekksdrLog('WRN', 'WebUSB', `open_and_claim(id=${devId}): handle not found in usbDevices map`);
+        throw new Error('USB device disconnected (handle not found).');
+    }
+    const t0 = performance.now();
     if (!dev.opened) {
-        await dev.open();
+        try {
+            await dev.open();
+        } catch (err) {
+            const msg = String(err?.message || err);
+            tekksdrLog('ERR', 'WebUSB', `dev.open() failed on id=${devId} (${describeUsbDev(dev)}): ${err?.name || ''} ${msg}`);
+            if (msg.toLowerCase().includes('disconnected') || err?.name === 'NotFoundError') {
+                usbDevices.delete(devId);
+            }
+            throw err;
+        }
     }
     if (!dev.configuration || (configValue > 0 && dev.configuration.configurationValue !== configValue)) {
         const cfgVal = configValue > 0 ? configValue : (dev.configurations[0]?.configurationValue || 1);
@@ -260,6 +408,7 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
     let bulkOutEp = 2;
     let isocInEp = 0;
     let isocPacketSize = 0;
+    let chosenAlt = 0;
 
     if (dev.configuration) {
         if (preferredInterface === 255) {
@@ -285,10 +434,11 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
             try {
                 await dev.claimInterface(ifaceNum);
             } catch (err) {
-                throw new Error(
+                const detail =
                     `Unable to claim USB interface ${ifaceNum}: ${err.message || err}. ` +
-                    `Close any other browser tab or SDR app using this device, and on Linux ensure udev rules grant user access and kernel DVB/SDR drivers are unloaded.`
-                );
+                    `Close any other browser tab or SDR app using this device, and on Linux ensure udev rules grant user access and kernel DVB/SDR drivers are unloaded.`;
+                tekksdrLog('ERR', 'WebUSB', detail);
+                throw new Error(detail);
             }
         }
         if (altSetting === -2 && claimed && claimed.alternates) {
@@ -296,35 +446,59 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
                 (a) => a.endpoints && a.endpoints.some((e) => e.type === 'bulk' && e.direction === 'in')
             );
             if (bulkAlt) {
-                try { await dev.selectAlternateInterface(ifaceNum, bulkAlt.alternateSetting); } catch (_) {}
+                try {
+                    await dev.selectAlternateInterface(ifaceNum, bulkAlt.alternateSetting);
+                    chosenAlt = bulkAlt.alternateSetting;
+                } catch (e) {
+                    tekksdrLog('WRN', 'WebUSB', `selectAlternateInterface(${ifaceNum}, ${bulkAlt.alternateSetting}) warning: ${e?.message || e}`);
+                }
             }
         } else if (altSetting === -3 && claimed && claimed.alternates) {
             const isocAlt = claimed.alternates.find(
                 (a) => a.endpoints && a.endpoints.some((e) => e.type === 'isochronous' && e.direction === 'in')
             );
             if (isocAlt) {
-                try { await dev.selectAlternateInterface(ifaceNum, isocAlt.alternateSetting); } catch (_) {}
+                try {
+                    await dev.selectAlternateInterface(ifaceNum, isocAlt.alternateSetting);
+                    chosenAlt = isocAlt.alternateSetting;
+                } catch (e) {
+                    tekksdrLog('WRN', 'WebUSB', `selectAlternateInterface(${ifaceNum}, ${isocAlt.alternateSetting}) warning: ${e?.message || e}`);
+                }
             }
         } else if (altSetting >= 0) {
-            try { await dev.selectAlternateInterface(ifaceNum, altSetting); } catch (_) {}
+            try {
+                await dev.selectAlternateInterface(ifaceNum, altSetting);
+                chosenAlt = altSetting;
+            } catch (e) {
+                tekksdrLog('WRN', 'WebUSB', `selectAlternateInterface(${ifaceNum}, ${altSetting}) warning: ${e?.message || e}`);
+            }
         }
 
         const activeAlt = claimed?.alternate || claimed?.alternates?.[0];
-        if (activeAlt && activeAlt.endpoints) {
-            const epIn = activeAlt.endpoints.find((e) => e.type === 'bulk' && e.direction === 'in');
-            const epOut = activeAlt.endpoints.find((e) => e.type === 'bulk' && e.direction === 'out');
-            const epIsoc = activeAlt.endpoints.find(
-                (e) => e.type === 'isochronous' && e.direction === 'in'
-            );
-            if (epIn) bulkInEp = epIn.endpointNumber;
-            if (epOut) bulkOutEp = epOut.endpointNumber;
-            if (epIsoc) {
-                isocInEp = epIsoc.endpointNumber;
-                isocPacketSize = epIsoc.packetSize || 3072;
+        if (activeAlt) {
+            chosenAlt = activeAlt.alternateSetting ?? chosenAlt;
+            if (activeAlt.endpoints) {
+                const epIn = activeAlt.endpoints.find((e) => e.type === 'bulk' && e.direction === 'in');
+                const epOut = activeAlt.endpoints.find((e) => e.type === 'bulk' && e.direction === 'out');
+                const epIsoc = activeAlt.endpoints.find(
+                    (e) => e.type === 'isochronous' && e.direction === 'in'
+                );
+                if (epIn) bulkInEp = epIn.endpointNumber;
+                if (epOut) bulkOutEp = epOut.endpointNumber;
+                if (epIsoc) {
+                    isocInEp = epIsoc.endpointNumber;
+                    isocPacketSize = epIsoc.packetSize || 3072;
+                }
             }
         }
     }
 
+    const dt = (performance.now() - t0).toFixed(1);
+    tekksdrLog(
+        'INF',
+        'WebUSB',
+        `Claimed id=${devId} (${describeUsbDev(dev)}) iface=${ifaceNum} alt=${chosenAlt} bulkIn=${bulkInEp} isocIn=${isocInEp}(${isocPacketSize}B) in ${dt} ms`
+    );
     return JSON.stringify({ interfaceNumber: ifaceNum, bulkInEp, bulkOutEp, isocInEp, isocPacketSize });
 }
 
@@ -338,30 +512,95 @@ function withUsbControlTimeout(promise, ms, label) {
     });
 }
 
+function shouldTraceUsbControl(request) {
+    if (!usbVerboseTrace) return false;
+    if (request === usbRapidBurstLastReq) {
+        usbRapidBurstCount++;
+        if (usbRapidBurstCount === 8) {
+            tekksdrLog('DBG', 'WebUSB', `... throttling repeated control req=${hex8(request)} burst ...`);
+        }
+        return usbRapidBurstCount < 8;
+    }
+    usbRapidBurstLastReq = request;
+    usbRapidBurstCount = 1;
+    return true;
+}
+
 export async function js_webusb_control_in(devId, requestType, recipient, request, value, index, length) {
     const dev = usbDevices.get(devId);
     if (!dev) throw new Error('USB device disconnected');
-    const res = await withUsbControlTimeout(
-        dev.controlTransferIn({ requestType, recipient, request, value, index }, length),
-        2500,
-        `USB controlTransferIn (req=0x${request.toString(16)})`
-    );
-    if (res.status !== 'ok') {
-        throw new Error(`USB controlTransferIn failed with status: ${res.status}`);
+    const t0 = performance.now();
+    try {
+        const res = await withUsbControlTimeout(
+            dev.controlTransferIn({ requestType, recipient, request, value, index }, length),
+            2500,
+            `USB controlTransferIn (req=${hex8(request)})`
+        );
+        const dt = (performance.now() - t0).toFixed(1);
+        if (res.status !== 'ok') {
+            tekksdrLog(
+                'ERR',
+                'WebUSB',
+                `ctrlIn FAILED id=${devId} ${recipient} req=${hex8(request)} val=${hex16(value)} idx=${hex16(index)} len=${length} -> status=${res.status} (${dt} ms)`
+            );
+            throw new Error(`USB controlTransferIn failed with status: ${res.status}`);
+        }
+        const arr = new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+        if (shouldTraceUsbControl(request)) {
+            const preview = Array.from(arr.slice(0, 8)).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+            tekksdrLog(
+                'DBG',
+                'WebUSB',
+                `ctrlIn id=${devId} ${recipient} req=${hex8(request)} val=${hex16(value)} idx=${hex16(index)} -> ${arr.byteLength}B [${preview}] (${dt} ms)`
+            );
+        }
+        return arr;
+    } catch (err) {
+        const dt = (performance.now() - t0).toFixed(1);
+        tekksdrLog(
+            'ERR',
+            'WebUSB',
+            `ctrlIn ERROR id=${devId} ${recipient} req=${hex8(request)} val=${hex16(value)} idx=${hex16(index)} len=${length} (${dt} ms): ${err?.message || err}`
+        );
+        throw err;
     }
-    return new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
 }
 
 export async function js_webusb_control_out(devId, requestType, recipient, request, value, index, data) {
     const dev = usbDevices.get(devId);
     if (!dev) throw new Error('USB device disconnected');
-    const res = await withUsbControlTimeout(
-        dev.controlTransferOut({ requestType, recipient, request, value, index }, data),
-        2500,
-        `USB controlTransferOut (req=0x${request.toString(16)})`
-    );
-    if (res.status !== 'ok') {
-        throw new Error(`USB controlTransferOut failed with status: ${res.status}`);
+    const t0 = performance.now();
+    const byteLen = data ? data.byteLength : 0;
+    try {
+        const res = await withUsbControlTimeout(
+            dev.controlTransferOut({ requestType, recipient, request, value, index }, data),
+            2500,
+            `USB controlTransferOut (req=${hex8(request)})`
+        );
+        const dt = (performance.now() - t0).toFixed(1);
+        if (res.status !== 'ok') {
+            tekksdrLog(
+                'ERR',
+                'WebUSB',
+                `ctrlOut FAILED id=${devId} ${recipient} req=${hex8(request)} val=${hex16(value)} idx=${hex16(index)} len=${byteLen} -> status=${res.status} (${dt} ms)`
+            );
+            throw new Error(`USB controlTransferOut failed with status: ${res.status}`);
+        }
+        if (shouldTraceUsbControl(request)) {
+            tekksdrLog(
+                'DBG',
+                'WebUSB',
+                `ctrlOut id=${devId} ${recipient} req=${hex8(request)} val=${hex16(value)} idx=${hex16(index)} len=${byteLen} -> ok (${dt} ms)`
+            );
+        }
+    } catch (err) {
+        const dt = (performance.now() - t0).toFixed(1);
+        tekksdrLog(
+            'ERR',
+            'WebUSB',
+            `ctrlOut ERROR id=${devId} ${recipient} req=${hex8(request)} val=${hex16(value)} idx=${hex16(index)} len=${byteLen} (${dt} ms): ${err?.message || err}`
+        );
+        throw err;
     }
 }
 
@@ -370,6 +609,7 @@ export async function js_webusb_bulk_in(devId, endpointNumber, length) {
     if (!dev) throw new Error('USB device disconnected');
     const res = await dev.transferIn(endpointNumber, length);
     if (res.status === 'stall') {
+        tekksdrLog('WRN', 'WebUSB', `Bulk IN EP 0x${(0x80 | endpointNumber).toString(16)} stalled; issuing clearHalt`);
         await dev.clearHalt('in', endpointNumber);
         return new Uint8Array(0);
     }
@@ -407,8 +647,33 @@ export function js_webusb_start_bulk_stream(devId, endpointNumber, transferSize,
         onError('USB device disconnected');
         return;
     }
-    const state = { active: true };
+    const count = Math.max(1, Math.min(numUrbs | 0, 12));
+    const tStart = performance.now();
+    const state = {
+        active: true,
+        mode: 'Bulk',
+        ep: endpointNumber,
+        chunks: 0,
+        bytes: 0,
+        tStart,
+        watchdog: null,
+    };
+    state.watchdog = setTimeout(() => {
+        if (state.active && state.bytes === 0) {
+            tekksdrLog(
+                'WRN',
+                'WebUSB',
+                `Zero Bulk IN packets received after 1800 ms on id=${devId} EP 0x${(0x80 | endpointNumber).toString(16)} (${describeUsbDev(dev)})`
+            );
+        }
+    }, 1800);
     usbStreams.set(devId, state);
+
+    tekksdrLog(
+        'INF',
+        'WebUSB',
+        `Started Bulk IN stream on id=${devId} EP 0x${(0x80 | endpointNumber).toString(16)} (${count} URBs x ${transferSize} B)`
+    );
 
     const pumpOneUrb = async () => {
         while (state.active && dev.opened) {
@@ -416,23 +681,35 @@ export function js_webusb_start_bulk_stream(devId, endpointNumber, transferSize,
                 const res = await dev.transferIn(endpointNumber, transferSize);
                 if (!state.active) break;
                 if (res.status === 'stall') {
+                    tekksdrLog('WRN', 'WebUSB', `Bulk stream EP 0x${(0x80 | endpointNumber).toString(16)} stalled; clearing halt`);
                     await dev.clearHalt('in', endpointNumber);
                     continue;
                 }
                 if (res.status === 'ok' && res.data && res.data.byteLength > 0) {
-                    onChunk(new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength));
+                    const n = res.data.byteLength;
+                    if (state.chunks === 0) {
+                        tekksdrLog(
+                            'INF',
+                            'WebUSB',
+                            `First Bulk IN packet received on id=${devId}: ${n} B after ${(performance.now() - tStart).toFixed(1)} ms`
+                        );
+                    }
+                    state.chunks++;
+                    state.bytes += n;
+                    onChunk(new Uint8Array(res.data.buffer, res.data.byteOffset, n));
                 }
             } catch (err) {
                 if (state.active) {
                     state.active = false;
-                    onError(String(err?.message || err));
+                    const msg = String(err?.message || err);
+                    tekksdrLog('ERR', 'WebUSB', `Bulk IN stream error on id=${devId}: ${msg}`);
+                    onError(msg);
                 }
                 break;
             }
         }
     };
 
-    const count = Math.max(1, Math.min(numUrbs | 0, 12));
     for (let i = 0; i < count; i++) {
         pumpOneUrb();
     }
@@ -449,11 +726,36 @@ export function js_webusb_start_isoc_stream(devId, endpointNumber, packetSize, n
         onError('WebUSB isochronousTransferIn is not supported here; switch Transfer Mode to Bulk.');
         return;
     }
-    const state = { active: true };
-    usbStreams.set(devId, state);
     const pktLen = Math.max(512, packetSize | 0);
     const pktCount = Math.max(4, Math.min(numPackets | 0, 128));
+    const count = Math.max(1, Math.min(numUrbs | 0, 8));
     const lengths = new Array(pktCount).fill(pktLen);
+    const tStart = performance.now();
+    const state = {
+        active: true,
+        mode: 'Isochronous',
+        ep: endpointNumber,
+        chunks: 0,
+        bytes: 0,
+        tStart,
+        watchdog: null,
+    };
+    state.watchdog = setTimeout(() => {
+        if (state.active && state.bytes === 0) {
+            tekksdrLog(
+                'WRN',
+                'WebUSB',
+                `Zero Isochronous IN packets received after 1800 ms on id=${devId} EP 0x${(0x80 | endpointNumber).toString(16)} (${describeUsbDev(dev)})`
+            );
+        }
+    }, 1800);
+    usbStreams.set(devId, state);
+
+    tekksdrLog(
+        'INF',
+        'WebUSB',
+        `Started Isochronous IN stream on id=${devId} EP 0x${(0x80 | endpointNumber).toString(16)} (${count} URBs x ${pktCount} pkts x ${pktLen} B)`
+    );
 
     const pumpOneIsocUrb = async () => {
         while (state.active && dev.opened) {
@@ -479,19 +781,29 @@ export function js_webusb_start_isoc_stream(devId, endpointNumber, packetSize, n
                             off += p.data.byteLength;
                         }
                     }
+                    if (state.chunks === 0) {
+                        tekksdrLog(
+                            'INF',
+                            'WebUSB',
+                            `First Isochronous IN burst received on id=${devId}: ${total} B after ${(performance.now() - tStart).toFixed(1)} ms`
+                        );
+                    }
+                    state.chunks++;
+                    state.bytes += total;
                     onChunk(merged);
                 }
             } catch (err) {
                 if (state.active) {
                     state.active = false;
-                    onError(String(err?.message || err));
+                    const msg = String(err?.message || err);
+                    tekksdrLog('ERR', 'WebUSB', `Isochronous IN stream error on id=${devId}: ${msg}`);
+                    onError(msg);
                 }
                 break;
             }
         }
     };
 
-    const count = Math.max(1, Math.min(numUrbs | 0, 8));
     for (let i = 0; i < count; i++) {
         pumpOneIsocUrb();
     }
@@ -501,7 +813,15 @@ export function js_webusb_stop_bulk_stream(devId) {
     const st = usbStreams.get(devId);
     if (st) {
         st.active = false;
+        if (st.watchdog) clearTimeout(st.watchdog);
         usbStreams.delete(devId);
+        const elapsedS = Math.max(0.001, (performance.now() - (st.tStart || performance.now())) / 1000);
+        const mbps = ((st.bytes || 0) / (1024 * 1024) / elapsedS).toFixed(2);
+        tekksdrLog(
+            'INF',
+            'WebUSB',
+            `Stopped ${st.mode || 'USB'} stream on id=${devId}: ${st.chunks || 0} chunks, ${st.bytes || 0} B (${mbps} MB/s avg)`
+        );
     }
 }
 
@@ -519,8 +839,16 @@ export async function js_webusb_close(devId) {
                 }
             }
             await dev.close();
+            tekksdrLog('INF', 'WebUSB', `Released interfaces and closed USB device id=${devId} (${describeUsbDev(dev)})`);
         }
-    } catch (_) {}
+    } catch (e) {
+        tekksdrLog('DBG', 'WebUSB', `Close cleanup note on id=${devId}: ${e?.message || e}`);
+    }
+}
+
+export async function js_webusb_evict(devId) {
+    await js_webusb_close(devId);
+    usbDevices.delete(devId);
 }
 
 export async function js_webusb_disconnect(devId) {
@@ -536,15 +864,17 @@ export async function js_webusb_disconnect(devId) {
             await dev.forget();
         }
     } catch (_) {}
-    console.info('[TekkSDR WebUSB] Disconnected USB device id=' + devId);
+    tekksdrLog('INF', 'WebUSB', `Disconnected and forgot USB device id=${devId} (${describeUsbDev(dev)})`);
 }
 
 export async function js_fetch_binary_asset(url) {
+    tekksdrLog('INF', 'WebUSB', `Fetching binary firmware asset: ${url}`);
     const r = await fetch(url, { cache: 'force-cache' });
     if (!r.ok) {
         throw new Error(`Failed to load firmware image ${url} (HTTP ${r.status})`);
     }
     const buf = await r.arrayBuffer();
+    tekksdrLog('INF', 'WebUSB', `Loaded firmware asset ${url} (${buf.byteLength} bytes)`);
     return new Uint8Array(buf);
 }
 
@@ -570,8 +900,8 @@ export async function js_webhid_pair_funcube() {
     }
     const devs = await navigator.hid.requestDevice({
         filters: [
-            { vendorId: 0x04d8, productId: 0xfb56 }, // FUNcube Dongle Pro
-            { vendorId: 0x04d8, productId: 0xfb31 }, // FUNcube Dongle Pro+
+            { vendorId: 0x04d8, productId: 0xfb56 },
+            { vendorId: 0x04d8, productId: 0xfb31 },
         ],
     });
     if (!devs || devs.length === 0) {
@@ -581,7 +911,9 @@ export async function js_webhid_pair_funcube() {
     if (!fcdHidDevice.opened) {
         await fcdHidDevice.open();
     }
-    return fcdHidDevice.productName || 'FUNcube Dongle';
+    const name = fcdHidDevice.productName || 'FUNcube Dongle';
+    tekksdrLog('INF', 'WebHID', `Paired FUNcube WebHID device: ${name}`);
+    return name;
 }
 
 export async function js_webhid_fcd_send(reportBytes) {
@@ -686,9 +1018,11 @@ export async function js_audio_iq_start(deviceId, sampleRate, onChunk, onError) 
     muteGain.connect(ctx.destination);
 
     const track = stream.getAudioTracks()[0];
+    const label = (track && track.label) ? track.label : 'USB Stereo Audio IQ';
+    tekksdrLog('INF', 'AudioIQ', `Started stereo USB Audio IQ capture: "${label}" @ ${Math.round(ctx.sampleRate || sampleRate)} Hz`);
     return JSON.stringify({
         sampleRate: Math.round(ctx.sampleRate || sampleRate),
-        label: (track && track.label) ? track.label : 'USB Stereo Audio IQ',
+        label,
     });
 }
 
@@ -861,11 +1195,9 @@ async function ensureLocalNetworkPermission(rawTarget, portHint = 80) {
         );
     }
 
-    // Trigger Chrome's native "wants to look for and connect to any device on your local network"
-    // popup using fetch() with explicit `targetAddressSpace` before opening the WebSocket stream.
     const probePort = parsed.port > 0 && parsed.port <= 65535 ? parsed.port : 80;
     const probeUrl = `http://${formatHostForUrl(parsed.host)}:${probePort}/`;
-    console.info(`[TekkSDR LNA] Requesting Chrome ${targetSpace} network permission via ${probeUrl}`);
+    tekksdrLog('INF', 'Network', `Requesting Chrome ${targetSpace} network permission via ${probeUrl}`);
 
     const ctrl = new AbortController();
     let pollTimer = null;
@@ -965,6 +1297,7 @@ function openWebSocketPromise(wsUrl, id, onChunk, onClose, targetSpace = 'public
     return new Promise((resolve, reject) => {
         let settled = false;
         let ws;
+        tekksdrLog('INF', 'Network', `Opening WebSocket #${id} -> ${wsUrl} (space=${targetSpace}, timeout=${timeoutMs} ms)`);
         try {
             if (
                 (targetSpace === 'local' || targetSpace === 'loopback') &&
@@ -994,6 +1327,7 @@ function openWebSocketPromise(wsUrl, id, onChunk, onClose, targetSpace = 'public
                     entry.closed = true;
                     netConns.delete(id);
                     try { ws.close(); } catch (_) {}
+                    tekksdrLog('ERR', 'Network', `WebSocket #${id} timed out connecting to ${wsUrl}`);
                     reject(new Error(`Timed out connecting to ${wsUrl}`));
                 }
             }, timeoutMs)
@@ -1002,7 +1336,7 @@ function openWebSocketPromise(wsUrl, id, onChunk, onClose, targetSpace = 'public
         ws.onopen = () => {
             if (timer) clearTimeout(timer);
             settled = true;
-            console.info('[TekkSDR WS] Connected via WebSocket:', wsUrl);
+            tekksdrLog('INF', 'Network', `WebSocket #${id} connected: ${wsUrl}`);
             const label = targetSpace === 'local' || targetSpace === 'loopback'
                 ? `Local Network WS (${wsUrl})`
                 : `WebSocket (${wsUrl})`;
@@ -1022,12 +1356,14 @@ function openWebSocketPromise(wsUrl, id, onChunk, onClose, targetSpace = 'public
                 if (timer) clearTimeout(timer);
                 settled = true;
                 netConns.delete(id);
+                tekksdrLog('ERR', 'Network', `WebSocket #${id} handshake error on ${wsUrl}`);
                 reject(new Error(`WebSocket connection to ${wsUrl} failed.`));
             }
         };
         ws.onclose = (ev) => {
             if (timer) clearTimeout(timer);
             netConns.delete(id);
+            tekksdrLog('INF', 'Network', `WebSocket #${id} closed (code=${ev.code}, reason="${ev.reason || ''}")`);
             if (!settled) {
                 settled = true;
                 reject(new Error(`Connection closed during handshake (${wsUrl}, code ${ev.code})`));
@@ -1056,6 +1392,7 @@ export async function js_ws_send_text(connId, text) {
     const entry = netConns.get(connId);
     if (!entry || entry.closed) throw new Error('WebSocket connection is closed');
     if (entry.ws.readyState === WebSocket.OPEN) {
+        tekksdrLog('DBG', 'Network', `WS #${connId} TX: ${text}`);
         entry.ws.send(text);
     } else {
         throw new Error('WebSocket is not open');
@@ -1143,20 +1480,17 @@ export async function js_request_landscape_fullscreen() {
 }
 
 export async function js_fetch_local_rf_context() {
-    // Query the Cloudflare Pages Edge Worker / local server.py verified RF directory endpoint.
-    // Performs all FMLIST, RepeaterBook, SZR, and OurAirports lookups at the edge so mobile
-    // browsers never download multi-megabyte CSVs or get blocked by 3rd-party Geo-IP trackers.
     try {
         const r = await fetchWithTimeout('./api/rf-context', { headers: { 'Accept': 'application/json' } }, 9500);
         if (r.ok) {
             const payload = await r.json();
             if (payload && typeof payload.latitude === 'number') {
-                console.info('[TekkSDR RF] Loaded verified RF frequencies:', payload);
+                tekksdrLog('INF', 'GeoRF', `Loaded verified RF presets for ${payload.city || payload.countryCode} (${(payload.fmStations || []).length} FM, ${(payload.nearbyRepeaters || []).length} repeaters)`);
                 return JSON.stringify(payload);
             }
         }
     } catch (e) {
-        console.warn('[TekkSDR RF] Edge RF context unavailable, falling back to timezone ITU/CEPT allocations:', e);
+        tekksdrLog('WRN', 'GeoRF', `Edge RF context unavailable, falling back to timezone ITU/CEPT allocations: ${e?.message || e}`);
     }
 
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
@@ -1179,6 +1513,12 @@ export async function js_fetch_local_rf_context() {
 }
 "#)]
     extern "C" {
+        pub fn js_console_mirror(level: &str, subsystem: &str, message: &str);
+        pub fn js_register_log_hook(cb: &js_sys::Function);
+        pub fn js_set_usb_verbose_trace(enabled: bool);
+        pub fn js_env_summary() -> String;
+        pub fn js_copy_to_clipboard(text: &str);
+
         #[wasm_bindgen(catch)]
         pub async fn js_audio_init() -> Result<JsValue, JsValue>;
         pub fn js_audio_sample_rate() -> f32;
@@ -1255,6 +1595,8 @@ export async function js_fetch_local_rf_context() {
         #[wasm_bindgen(catch)]
         pub async fn js_webusb_close(dev_id: u32) -> Result<(), JsValue>;
         #[wasm_bindgen(catch)]
+        pub async fn js_webusb_evict(dev_id: u32) -> Result<(), JsValue>;
+        #[wasm_bindgen(catch)]
         pub async fn js_webusb_disconnect(dev_id: u32) -> Result<(), JsValue>;
         #[wasm_bindgen(catch)]
         pub async fn js_fetch_binary_asset(url: &str) -> Result<JsValue, JsValue>;
@@ -1317,6 +1659,11 @@ pub use wasm_imp::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native_stub {
+    pub fn js_set_usb_verbose_trace(_enabled: bool) {}
+    pub fn js_env_summary() -> String {
+        "native-test".to_string()
+    }
+    pub fn js_copy_to_clipboard(_text: &str) {}
     pub fn js_audio_sample_rate() -> f32 {
         48_000.0
     }
@@ -1335,7 +1682,7 @@ mod native_stub {
         "00-00-00_01-01-2026".to_string()
     }
     pub fn js_iso_local_time() -> String {
-        "2026-12-28 17:45:00".to_string()
+        "2026-12-29 04:00:00".to_string()
     }
 }
 

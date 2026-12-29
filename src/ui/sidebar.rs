@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioOutputEngine;
 use crate::colormaps::ColorMap;
+use crate::debug_log::{self, DebugLogSettings};
 use crate::dsp::agc::AgcMode;
 use crate::dsp::demod::{DeemphasisMode, DemodConfig, DemodMode};
 use crate::dsp::fft::{FftWindow, SpectrumEngine};
@@ -19,6 +20,7 @@ use crate::hardware::webusb::{
 use crate::hardware::{HardwareController, SourceKind, SourceSettings};
 use crate::recorder::{RecordMode, WavRecorder, WavSampleFormat};
 use crate::theme::{self, sdrpp_module_section};
+use crate::ui::debug_log_panel::{show_debug_log_sidebar_section, DebugLogUiActions};
 use crate::ui::ism_terminal::{show_ism_sidebar_section, IsmUiActions};
 use crate::ui::spectrum::DisplaySettings;
 
@@ -26,8 +28,8 @@ fn default_true_open() -> bool {
     true
 }
 
-/// Fixed 7-module open/closed collapse state in default SDR++ module order:
-/// 1. Source, 2. Radio, 3. Audio, 4. Display, 5. Frequency Manager, 6. Recorder, 7. ISM decode.
+/// Fixed 8-module open/closed collapse state in default SDR++ module order:
+/// 1. Source, 2. Radio, 3. Audio, 4. Display, 5. Frequency Manager, 6. Recorder, 7. ISM decode, 8. Debug Log.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SidebarCollapseState {
     pub source_open: bool,
@@ -38,6 +40,8 @@ pub struct SidebarCollapseState {
     pub recorder_open: bool,
     #[serde(default = "default_true_open")]
     pub ism_decode_open: bool,
+    #[serde(default = "default_true_open")]
+    pub debug_log_open: bool,
 }
 
 impl Default for SidebarCollapseState {
@@ -50,6 +54,7 @@ impl Default for SidebarCollapseState {
             freq_mgr_open: true,
             recorder_open: true,
             ism_decode_open: true,
+            debug_log_open: true,
         }
     }
 }
@@ -66,6 +71,7 @@ pub struct SidebarActions {
     pub start_recording: bool,
     pub stop_recording: bool,
     pub ism: IsmUiActions,
+    pub debug_log: DebugLogUiActions,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -83,6 +89,7 @@ pub fn show_sidebar(
     freq_mgr: &mut FrequencyManagerState,
     recorder: &mut WavRecorder,
     ism: &mut IsmDecoderEngine,
+    debug_log_cfg: &mut DebugLogSettings,
     vfo_freq_hz: u64,
     is_mobile: bool,
     is_portrait: bool,
@@ -1031,6 +1038,35 @@ pub fn show_sidebar(
                     let ism_act =
                         show_ism_sidebar_section(ui, ism, hardware.is_running(), vfo_freq_hz);
                     actions.ism.merge(ism_act);
+                },
+            );
+
+            // ================================================================
+            // 8. DEBUG LOG (Structured WebUSB / Network / DSP Diagnostic Console)
+            // ================================================================
+            let (_, _, err_cnt) = debug_log::counts();
+            let dbg_title = if err_cnt > 0 {
+                format!("Debug Log ({err_cnt} err)")
+            } else {
+                "Debug Log".to_string()
+            };
+            sdrpp_module_section(
+                ui,
+                "mod_debug_log",
+                &dbg_title,
+                &mut collapse.debug_log_open,
+                |ui| {
+                    let (transport_lbl, bps) = {
+                        let hw = hardware.shared.borrow();
+                        (hw.active_transport_label.clone(), hw.bytes_per_sec)
+                    };
+                    let dbg_act = show_debug_log_sidebar_section(
+                        ui,
+                        debug_log_cfg,
+                        &transport_lbl,
+                        bps,
+                    );
+                    actions.debug_log.merge(dbg_act);
                 },
             );
         });

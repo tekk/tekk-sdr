@@ -1,3 +1,4 @@
+pub mod debug_log_panel;
 pub mod ism_terminal;
 pub mod sidebar;
 pub mod spectrum;
