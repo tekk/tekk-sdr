@@ -9,6 +9,7 @@ use egui::{Color32, CornerRadius, RichText, Stroke, Ui};
 use crate::debug_log::{self, DebugLevel, DebugLogEntry, DebugLogSettings};
 use crate::hardware::js_bridge;
 use crate::theme;
+use crate::ui::icons::{self, IconGlyph};
 
 #[derive(Default, Clone, Copy)]
 pub struct DebugLogUiActions {
@@ -107,7 +108,9 @@ pub fn show_debug_log_sidebar_section(
                             .color(theme::ACCENT_CYAN),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Dock").clicked() {
+                        if icons::icon_text_button(ui, IconGlyph::Dock, "Dock", true, true)
+                            .clicked()
+                        {
                             settings.detached = false;
                         }
                     });
@@ -235,13 +238,12 @@ fn render_debug_log_contents(
         ui.checkbox(&mut settings.auto_scroll, RichText::new("Follow").small());
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let btn_lbl = if in_floating_window {
-                "Dock"
+            let (glyph, btn_lbl) = if in_floating_window {
+                (IconGlyph::Dock, "Dock")
             } else {
-                "Detach"
+                (IconGlyph::Detach, "Detach")
             };
-            if ui
-                .small_button(btn_lbl)
+            if icons::icon_text_button(ui, glyph, btn_lbl, true, true)
                 .on_hover_text(if in_floating_window {
                     "Dock Debug Log back into the left sidebar"
                 } else {

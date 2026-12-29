@@ -3,6 +3,7 @@ use egui::{
 };
 
 use crate::theme;
+use crate::ui::icons::{self, IconGlyph};
 
 pub struct TopBarActions {
     pub toggle_play: bool,
@@ -111,24 +112,22 @@ pub fn show_top_bar(
                     actions.new_vfo_freq_hz = Some(vfo_freq_hz.saturating_add(step));
                 }
 
-                let kbd_resp = ui.add(
-                    egui::Button::new(egui::RichText::new("⌨").size(13.0).color(theme::TEXT_MUTED))
-                        .min_size(egui::vec2(26.0, btn_h)),
-                );
+                let kbd_resp =
+                    icons::icon_button(ui, IconGlyph::Keyboard, egui::vec2(28.0, btn_h), true);
                 handle_direct_freq_popup(ui, state, vfo_freq_hz, &kbd_resp, &mut actions);
             });
 
             // Row 2: Landscape prompt + Fullscreen/Landscape lock button + live status
             ui.horizontal(|ui| {
-                let fs_btn = egui::Button::new(
-                    egui::RichText::new("⛶ Otočiť na šírku (Landscape)")
-                        .size(11.0)
-                        .strong()
-                        .color(theme::ACCENT_CYAN),
+                if icons::icon_text_button(
+                    ui,
+                    IconGlyph::Fullscreen,
+                    "Otočiť na šírku (Landscape)",
+                    true,
+                    true,
                 )
-                .fill(Color32::from_rgb(20, 34, 48))
-                .stroke(Stroke::new(1.0, theme::ACCENT_BLUE));
-                if ui.add(fs_btn).clicked() {
+                .clicked()
+                {
                     actions.request_landscape_fullscreen = true;
                 }
 
@@ -240,15 +239,8 @@ pub fn show_top_bar(
             actions.new_vfo_freq_hz = Some(vfo_freq_hz.saturating_add(step));
         }
 
-        // Direct frequency entry popup button (`⌨`)
-        let kbd_btn = egui::Button::new(
-            egui::RichText::new("⌨")
-                .size(if is_mobile { 13.0 } else { 14.0 })
-                .color(theme::TEXT_MUTED),
-        )
-        .min_size(egui::vec2(26.0, btn_h));
-        let kbd_resp = ui
-            .add(kbd_btn)
+        // Direct frequency entry popup button (monochrome vector keyboard icon)
+        let kbd_resp = icons::icon_button(ui, IconGlyph::Keyboard, egui::vec2(28.0, btn_h), true)
             .on_hover_text("Direct Frequency Entry (e.g. 100.1M, 145.8, 7074k)");
         handle_direct_freq_popup(ui, state, vfo_freq_hz, &kbd_resp, &mut actions);
 
@@ -285,11 +277,7 @@ pub fn show_top_bar(
             ui.spacing_mut().item_spacing.x = if is_mobile { 6.0 } else { 10.0 };
 
             if is_mobile {
-                if ui
-                    .add(
-                        egui::Button::new(egui::RichText::new("⛶").size(13.5))
-                            .min_size(egui::vec2(26.0, btn_h)),
-                    )
+                if icons::icon_button(ui, IconGlyph::Fullscreen, egui::vec2(26.0, btn_h), true)
                     .on_hover_text("Fullscreen Landscape")
                     .clicked()
                 {

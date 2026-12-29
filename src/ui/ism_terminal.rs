@@ -7,6 +7,7 @@ use crate::dsp::rtl433::pulse::IsmModFilter;
 use crate::dsp::rtl433::terminal::{ColoredSpan, IsmOutputFormat, TermColor, TerminalEntry};
 use crate::dsp::rtl433::IsmDecoderEngine;
 use crate::theme;
+use crate::ui::icons::{self, IconGlyph};
 
 pub const ISM_BAND_PRESETS: &[(&str, u64)] = &[
     ("315M", 315_000_000),
@@ -177,32 +178,17 @@ pub fn show_ism_sidebar_section(
     // Row 1: Play / Stop button + status badge + packet count + Detach / Dock toggle
     ui.horizontal(|ui| {
         if !ism.running {
-            let btn = egui::Button::new(
-                RichText::new("▶ Play")
-                    .strong()
-                    .color(theme::PLAY_GREEN),
-            );
-            if ui
-                .add(btn)
+            if icons::icon_text_button(ui, IconGlyph::PlayTriangle, "Play", false, true)
                 .on_hover_text("Start pure-Rust rtl_433 OOK/FSK ISM decoder")
                 .clicked()
             {
                 actions.toggle_ism_decode = true;
             }
-        } else {
-            let btn = egui::Button::new(
-                RichText::new("⏹ Stop")
-                    .strong()
-                    .color(Color32::WHITE),
-            )
-            .fill(theme::STOP_RED);
-            if ui
-                .add(btn)
-                .on_hover_text("Stop rtl_433 ISM decoder")
-                .clicked()
-            {
-                actions.toggle_ism_decode = true;
-            }
+        } else if icons::icon_text_button(ui, IconGlyph::StopSquare, "Stop", false, true)
+            .on_hover_text("Stop rtl_433 ISM decoder")
+            .clicked()
+        {
+            actions.toggle_ism_decode = true;
         }
 
         let (badge_txt, badge_col) = if ism.running && sdr_running {
@@ -225,21 +211,23 @@ pub fn show_ism_sidebar_section(
         );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (det_lbl, det_tip) = if ism.settings.terminal_detached {
-                ("↙ Dock", "Dock terminal back into the ISM decode section")
+            let (glyph, det_lbl, det_tip) = if ism.settings.terminal_detached {
+                (
+                    IconGlyph::Dock,
+                    "Dock",
+                    "Dock terminal back into the ISM decode section",
+                )
             } else {
-                ("⧉ Detach", "Pop out colored rtl_433 terminal into a floating window")
+                (
+                    IconGlyph::Detach,
+                    "Detach",
+                    "Pop out colored rtl_433 terminal into a floating window",
+                )
             };
-            let det_btn = egui::Button::new(
-                RichText::new(det_lbl).small().strong().color(
-                    if ism.settings.terminal_detached {
-                        theme::WARN_AMBER
-                    } else {
-                        theme::ACCENT_CYAN
-                    },
-                ),
-            );
-            if ui.add(det_btn).on_hover_text(det_tip).clicked() {
+            if icons::icon_text_button(ui, glyph, det_lbl, true, true)
+                .on_hover_text(det_tip)
+                .clicked()
+            {
                 ism.settings.terminal_detached = !ism.settings.terminal_detached;
             }
         });
@@ -369,12 +357,14 @@ pub fn show_ism_sidebar_section(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("⧉ Detached in window")
+                        RichText::new("Detached in floating window")
                             .small()
                             .color(theme::ACCENT_CYAN),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("↙ Dock").clicked() {
+                        if icons::icon_text_button(ui, IconGlyph::Dock, "Dock", true, true)
+                            .clicked()
+                        {
                             ism.settings.terminal_detached = false;
                         }
                     });
@@ -418,23 +408,12 @@ pub fn show_detached_ism_terminal_window(
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if !ism.running {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("▶ Play").strong().color(theme::PLAY_GREEN),
-                            ),
-                        )
+                    if icons::icon_text_button(ui, IconGlyph::PlayTriangle, "Play", false, true)
                         .clicked()
                     {
                         actions.toggle_ism_decode = true;
                     }
-                } else if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("⏹ Stop").strong().color(Color32::WHITE),
-                        )
-                        .fill(theme::STOP_RED),
-                    )
+                } else if icons::icon_text_button(ui, IconGlyph::StopSquare, "Stop", false, true)
                     .clicked()
                 {
                     actions.toggle_ism_decode = true;
@@ -506,12 +485,7 @@ pub fn show_detached_ism_terminal_window(
                 if ui.small_button("Clear").clicked() {
                     ism.clear_terminal();
                 }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("↙ Dock").small().strong().color(theme::ACCENT_CYAN),
-                        ),
-                    )
+                if icons::icon_text_button(ui, IconGlyph::Dock, "Dock", true, true)
                     .on_hover_text("Dock terminal back into left sidebar")
                     .clicked()
                 {

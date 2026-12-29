@@ -139,11 +139,16 @@ pub fn sdrpp_module_section(
         egui::StrokeKind::Inside,
     );
 
-    let arrow = if *open { "▾" } else { "▸" };
+    crate::ui::icons::paint_chevron(
+        ui.painter(),
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        *open,
+        TEXT_PRIMARY,
+    );
     ui.painter().text(
-        egui::pos2(rect.left() + 8.0, rect.center().y),
+        egui::pos2(rect.left() + 21.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        format!("{arrow}  {title}"),
+        title,
         FontId::new(12.5, FontFamily::Proportional),
         Color32::WHITE,
     );
