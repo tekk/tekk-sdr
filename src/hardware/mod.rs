@@ -1397,8 +1397,10 @@ mod wasm_runners {
                     active_cfg.bias_tee,
                 )
                 .await?;
+                dev.select_streaming_alt().await?;
 
                 let pkt_fmt = dev.format;
+                let is_bulk_mode = !dev.use_isoc;
                 let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
                 let shared_cb = shared.clone();
                 let ctx_cb = ctx.clone();
@@ -1410,23 +1412,19 @@ mod wasm_runners {
                             return;
                         }
                         let raw_len = incoming.len();
-                        let buf: &[u8] = if rem.is_empty() && incoming.len() % 1024 == 0 {
-                            &incoming
-                        } else {
-                            rem.extend_from_slice(&incoming);
-                            &rem
-                        };
-                        let aligned = (buf.len() / 1024) * 1024;
+                        rem.extend_from_slice(&incoming);
+                        if is_bulk_mode && webusb::sdrplay::detect_msi2500_512_shift(&rem) {
+                            rem.drain(..512);
+                        }
+                        let aligned = (rem.len() / 1024) * 1024;
                         if aligned > 0 {
                             let mut iq = Vec::new();
-                            webusb::sdrplay::unpack_msi2500_packets(&buf[..aligned], pkt_fmt, &mut iq);
+                            webusb::sdrplay::unpack_msi2500_packets(&rem[..aligned], pkt_fmt, &mut iq);
+                            rem.drain(..aligned);
                             if !iq.is_empty() {
                                 shared_cb.borrow_mut().push_iq(iq, raw_len);
                                 ctx_cb.request_repaint();
                             }
-                        }
-                        if !rem.is_empty() && aligned > 0 {
-                            rem.drain(..aligned);
                         }
                     });
                 let err_cb = stream_err.clone();
@@ -1450,7 +1448,6 @@ mod wasm_runners {
                         on_usb_err.as_ref().unchecked_ref(),
                     );
                 } else {
-                    webusb::io::clear_halt_in(dev.dev_id, dev.bulk_in_ep).await;
                     js_bridge::js_webusb_start_bulk_stream(
                         dev.dev_id,
                         dev.bulk_in_ep,

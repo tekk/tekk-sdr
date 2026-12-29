@@ -280,16 +280,17 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
             }
         }
 
-        try {
-            await dev.claimInterface(ifaceNum);
-        } catch (err) {
-            throw new Error(
-                `Unable to claim USB interface ${ifaceNum}: ${err.message || err}. ` +
-                `Close any other browser tab or SDR app using this device, and on Linux ensure udev rules grant user access and kernel DVB/SDR drivers are unloaded.`
-            );
-        }
-
         const claimed = dev.configuration.interfaces.find((i) => i.interfaceNumber === ifaceNum);
+        if (!claimed || !claimed.claimed) {
+            try {
+                await dev.claimInterface(ifaceNum);
+            } catch (err) {
+                throw new Error(
+                    `Unable to claim USB interface ${ifaceNum}: ${err.message || err}. ` +
+                    `Close any other browser tab or SDR app using this device, and on Linux ensure udev rules grant user access and kernel DVB/SDR drivers are unloaded.`
+                );
+            }
+        }
         if (altSetting === -2 && claimed && claimed.alternates) {
             const bulkAlt = claimed.alternates.find(
                 (a) => a.endpoints && a.endpoints.some((e) => e.type === 'bulk' && e.direction === 'in')
@@ -327,10 +328,24 @@ export async function js_webusb_open_and_claim(devId, configValue, preferredInte
     return JSON.stringify({ interfaceNumber: ifaceNum, bulkInEp, bulkOutEp, isocInEp, isocPacketSize });
 }
 
+function withUsbControlTimeout(promise, ms, label) {
+    let timer = null;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => {
+        if (timer) clearTimeout(timer);
+    });
+}
+
 export async function js_webusb_control_in(devId, requestType, recipient, request, value, index, length) {
     const dev = usbDevices.get(devId);
     if (!dev) throw new Error('USB device disconnected');
-    const res = await dev.controlTransferIn({ requestType, recipient, request, value, index }, length);
+    const res = await withUsbControlTimeout(
+        dev.controlTransferIn({ requestType, recipient, request, value, index }, length),
+        2500,
+        `USB controlTransferIn (req=0x${request.toString(16)})`
+    );
     if (res.status !== 'ok') {
         throw new Error(`USB controlTransferIn failed with status: ${res.status}`);
     }
@@ -340,7 +355,11 @@ export async function js_webusb_control_in(devId, requestType, recipient, reques
 export async function js_webusb_control_out(devId, requestType, recipient, request, value, index, data) {
     const dev = usbDevices.get(devId);
     if (!dev) throw new Error('USB device disconnected');
-    const res = await dev.controlTransferOut({ requestType, recipient, request, value, index }, data);
+    const res = await withUsbControlTimeout(
+        dev.controlTransferOut({ requestType, recipient, request, value, index }, data),
+        2500,
+        `USB controlTransferOut (req=0x${request.toString(16)})`
+    );
     if (res.status !== 'ok') {
         throw new Error(`USB controlTransferOut failed with status: ${res.status}`);
     }
