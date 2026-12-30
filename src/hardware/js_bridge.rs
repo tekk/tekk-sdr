@@ -11,9 +11,11 @@ const usbDevices = new Map();
 const usbStreams = new Map();
 let nextUsbId = 1;
 let usbHotplugBound = false;
+let usbHotplugDirty = false;
 let usbVerboseTrace = true;
 let usbRapidBurstCount = 0;
 let usbRapidBurstLastReq = -1;
+const RSP_KNOWN_SERIALS_KEY = 'tekksdr_known_rsp_serials_v1';
 
 const netConns = new Map();
 let nextNetId = 1;
@@ -291,6 +293,45 @@ export function js_webusb_supported() {
     return Boolean(globalThis.navigator && globalThis.navigator.usb);
 }
 
+export function js_take_usb_hotplug_dirty() {
+    const dirty = usbHotplugDirty;
+    usbHotplugDirty = false;
+    return dirty;
+}
+
+export function js_is_known_rsp_serial(serial) {
+    if (!serial) return false;
+    try {
+        const raw = globalThis.localStorage?.getItem(RSP_KNOWN_SERIALS_KEY);
+        if (!raw) return false;
+        const arr = JSON.parse(raw);
+        return Array.isArray(arr) && arr.includes(String(serial));
+    } catch (_) {
+        return false;
+    }
+}
+
+export function js_mark_known_rsp_serial(serial) {
+    if (!serial) return;
+    try {
+        const s = String(serial);
+        const raw = globalThis.localStorage?.getItem(RSP_KNOWN_SERIALS_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        const list = Array.isArray(arr) ? arr : [];
+        if (!list.includes(s)) {
+            list.push(s);
+            globalThis.localStorage?.setItem(RSP_KNOWN_SERIALS_KEY, JSON.stringify(list.slice(-32)));
+        }
+    } catch (_) {}
+}
+
+function maybeRecordKnownRspDevice(dev) {
+    if (!dev || !dev.serialNumber) return;
+    if (dev.vendorId === 0x1df7 || (dev.vendorId === 0x16d0 && dev.productId === 0x158c)) {
+        js_mark_known_rsp_serial(dev.serialNumber);
+    }
+}
+
 function ensureUsbHotplugListeners() {
     if (usbHotplugBound || !js_webusb_supported()) return;
     usbHotplugBound = true;
@@ -298,11 +339,13 @@ function ensureUsbHotplugListeners() {
         navigator.usb.addEventListener('connect', (ev) => {
             if (ev && ev.device) {
                 const info = registerUsbDevice(ev.device);
+                usbHotplugDirty = true;
                 tekksdrLog('INF', 'WebUSB', `USB hotplug connect: id=${info.id} ${describeUsbDev(ev.device)}`);
             }
         });
         navigator.usb.addEventListener('disconnect', (ev) => {
             const dead = ev ? ev.device : null;
+            usbHotplugDirty = true;
             for (const [id, existing] of usbDevices.entries()) {
                 if (existing === dead) {
                     js_webusb_stop_bulk_stream(id);
@@ -316,6 +359,7 @@ function ensureUsbHotplugListeners() {
 
 function registerUsbDevice(dev) {
     ensureUsbHotplugListeners();
+    maybeRecordKnownRspDevice(dev);
     for (const [id, existing] of usbDevices.entries()) {
         if (existing === dev) {
             return {
@@ -1592,6 +1636,9 @@ export async function js_fetch_local_rf_context() {
             on_error: &js_sys::Function,
         );
         pub fn js_webusb_stop_bulk_stream(dev_id: u32);
+        pub fn js_take_usb_hotplug_dirty() -> bool;
+        pub fn js_is_known_rsp_serial(serial: &str) -> bool;
+        pub fn js_mark_known_rsp_serial(serial: &str);
         #[wasm_bindgen(catch)]
         pub async fn js_webusb_close(dev_id: u32) -> Result<(), JsValue>;
         #[wasm_bindgen(catch)]
@@ -1674,6 +1721,13 @@ mod native_stub {
     pub fn js_webusb_supported() -> bool {
         false
     }
+    pub fn js_take_usb_hotplug_dirty() -> bool {
+        false
+    }
+    pub fn js_is_known_rsp_serial(_serial: &str) -> bool {
+        false
+    }
+    pub fn js_mark_known_rsp_serial(_serial: &str) {}
     pub fn js_webhid_supported() -> bool {
         false
     }

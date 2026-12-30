@@ -35,8 +35,10 @@ pub const FILTERS_JSON: &str = r#"[
     {"vendorId": 7671, "productId": 12304},
     {"vendorId": 7671, "productId": 12320},
     {"vendorId": 7671, "productId": 12336},
+    {"vendorId": 7671, "productId": 12352},
     {"vendorId": 7671, "productId": 12368},
     {"vendorId": 7671, "productId": 12384},
+    {"vendorId": 5840, "productId": 5516},
     {"vendorId": 8256, "productId": 54016},
     {"vendorId": 1994, "productId": 34193},
     {"vendorId": 1211, "productId": 1335},
@@ -53,31 +55,273 @@ pub const SAMPLE_RATES: &[(u32, &str)] = &[
     (10_000_000, "10.00 MS/s (8-bit 504)"),
 ];
 
+/// Exact detected SDRplay / Mirics receiver model, including `16d0:158c` (`MSI2500-PPS`)
+/// board-letter serial prefixes (`B-`..`H-` per `libmirisdr-6/src/devices.c:48-57`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdrplayModel {
+    Rsp1OrClone, // 1df7:2500 SDRplay RSP1 / Mirics MSi2500 / 1-port & 5-port MSI.SDR clones
+    Rsp1a,       // 1df7:3000 (or 16d0:158c "H-*") SDRplay RSP1A
+    Rsp1b,       // 1df7:3050 (or 16d0:158c "B-*") SDRplay RSP1B
+    Rsp2,        // 1df7:3010 (or 16d0:158c "E-*") SDRplay RSP2 / RSP2pro
+    RspDuo,      // 1df7:3020 (or 16d0:158c "D-*") SDRplay RSPduo
+    RspDx,       // 1df7:3030 (or 16d0:158c "G-*") SDRplay RSPdx
+    RspDxR2,     // 1df7:3060 (or 16d0:158c "C-*") SDRplay RSPdx-R2
+    NRspSt,      // 1df7:3040 (or 16d0:158c "F-*") SDRplay nRSP-ST
+    Msi2500Pps,  // 16d0:158c BertoldVdb MSi2500 Acquisition Board
+    MiricsTv,    // 2040:d300 / 07ca:8591 / 04bb:0537 / 0511:0037 OEM DVB-T sticks
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdrplayFwState {
+    Unknown,
+    MaskRom,       // Cold MSi2500 Mask ROM (auto-loads MSI2500-PPS RAM FW on Play)
+    Msi2500PpsRam, // Active MSI2500-PPS RAM/EEPROM firmware ("BVDB")
+    NativeFw,      // Board's own EEPROM/Flash firmware
+}
+
+impl SdrplayFwState {
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::Unknown => "USB Ready",
+            Self::MaskRom => "Mask ROM -> auto RAM FW on Play",
+            Self::Msi2500PpsRam => "MSI2500-PPS FW active",
+            Self::NativeFw => "Native EEPROM FW active",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdrplayDetectedInfo {
+    pub vid: u16,
+    pub pid: u16,
+    pub model: SdrplayModel,
+    pub serial: String,
+    pub fw_state: SdrplayFwState,
+}
+
+impl SdrplayDetectedInfo {
+    pub fn from_usb_basic(vid: u16, pid: u16, serial: &str, product_name: &str) -> Self {
+        let model = SdrplayModel::from_vid_pid_serial(vid, pid, serial);
+        let fw_state = if product_name.contains("MSI2500") || (vid == 0x16d0 && pid == 0x158c) {
+            SdrplayFwState::Msi2500PpsRam
+        } else if !serial.is_empty() {
+            SdrplayFwState::NativeFw
+        } else {
+            SdrplayFwState::Unknown
+        };
+        Self {
+            vid,
+            pid,
+            model,
+            serial: serial.to_string(),
+            fw_state,
+        }
+    }
+
+    pub fn preset_key(&self) -> String {
+        format!("{:04x}:{:04x}:{:?}:{}", self.vid, self.pid, self.model, self.serial)
+    }
+}
+
+const ANT_RSP1_CLONE: &[(u8, &str)] = &[
+    (0, "Main SMA (AM2 / VHF / UHF)"),
+    (2, "HF Alt Port (AM1 <55 MHz)"),
+];
+const ANT_SINGLE_SMA: &[(u8, &str)] = &[(0, "SMA (50 ohm)")];
+const ANT_RSP2: &[(u8, &str)] = &[
+    (0, "Port A (50 ohm)"),
+    (1, "Port B (50 ohm + Bias-T)"),
+    (2, "Hi-Z (<30 MHz)"),
+];
+const ANT_RSPDUO: &[(u8, &str)] = &[
+    (0, "Tuner 1 (50 ohm)"),
+    (1, "Tuner 2 (50 ohm + Bias-T)"),
+    (2, "High-Z (<30 MHz)"),
+];
+const ANT_RSPDX: &[(u8, &str)] = &[
+    (0, "Ant A (SMA)"),
+    (1, "Ant B (SMA + Bias-T)"),
+    (2, "Ant C (BNC <200 MHz)"),
+];
+const ANT_MIRICS_TV: &[(u8, &str)] = &[(0, "VHF / UHF (45-1040 MHz)")];
+
+impl SdrplayModel {
+    pub fn from_vid_pid_serial(vid: u16, pid: u16, serial: &str) -> Self {
+        if (vid, pid) == (0x16d0, 0x158c) {
+            if serial.starts_with("B-") {
+                return Self::Rsp1b;
+            } else if serial.starts_with("C-") {
+                return Self::RspDxR2;
+            } else if serial.starts_with("D-") {
+                return Self::RspDuo;
+            } else if serial.starts_with("E-") {
+                return Self::Rsp2;
+            } else if serial.starts_with("F-") {
+                return Self::NRspSt;
+            } else if serial.starts_with("G-") {
+                return Self::RspDx;
+            } else if serial.starts_with("H-") {
+                return Self::Rsp1a;
+            }
+            return Self::Msi2500Pps;
+        }
+        match (vid, pid) {
+            (0x1df7, 0x2500) => Self::Rsp1OrClone,
+            (0x1df7, 0x3000) => Self::Rsp1a,
+            (0x1df7, 0x3010) => Self::Rsp2,
+            (0x1df7, 0x3020) => Self::RspDuo,
+            (0x1df7, 0x3030) => Self::RspDx,
+            (0x1df7, 0x3040) => Self::NRspSt,
+            (0x1df7, 0x3050) => Self::Rsp1b,
+            (0x1df7, 0x3060) => Self::RspDxR2,
+            (0x2040, 0xd300)
+            | (0x07ca, 0x8591)
+            | (0x04bb, 0x0537)
+            | (0x0511, 0x0037) => Self::MiricsTv,
+            _ => Self::Rsp1OrClone,
+        }
+    }
+
+    pub fn flavour(self) -> MiriHwFlavour {
+        match self {
+            Self::Rsp1OrClone | Self::Msi2500Pps => MiriHwFlavour::Default,
+            Self::Rsp1a => MiriHwFlavour::Rsp1a,
+            Self::Rsp1b => MiriHwFlavour::Rsp1b,
+            Self::Rsp2 => MiriHwFlavour::Rsp2,
+            Self::RspDuo => MiriHwFlavour::RspDuo,
+            Self::RspDx | Self::RspDxR2 | Self::NRspSt => MiriHwFlavour::RspDxR2,
+            Self::MiricsTv => MiriHwFlavour::MiricsTv,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Rsp1OrClone => "SDRplay RSP1 / MSi2500",
+            Self::Rsp1a => "SDRplay RSP1A",
+            Self::Rsp1b => "SDRplay RSP1B",
+            Self::Rsp2 => "SDRplay RSP2 / RSP2pro",
+            Self::RspDuo => "SDRplay RSPduo",
+            Self::RspDx => "SDRplay RSPdx",
+            Self::RspDxR2 => "SDRplay RSPdx-R2",
+            Self::NRspSt => "SDRplay nRSP-ST",
+            Self::Msi2500Pps => "Mirics MSI2500-PPS",
+            Self::MiricsTv => "Mirics MSi2500 DVB-T",
+        }
+    }
+
+    pub fn antennas(self) -> &'static [(u8, &'static str)] {
+        match self {
+            Self::Rsp1OrClone => ANT_RSP1_CLONE,
+            Self::Rsp1a | Self::Rsp1b | Self::Msi2500Pps => ANT_SINGLE_SMA,
+            Self::Rsp2 => ANT_RSP2,
+            Self::RspDuo => ANT_RSPDUO,
+            Self::RspDx | Self::RspDxR2 | Self::NRspSt => ANT_RSPDX,
+            Self::MiricsTv => ANT_MIRICS_TV,
+        }
+    }
+
+    pub fn has_notch(self) -> bool {
+        self.flavour().has_expander()
+    }
+
+    pub fn notch_label(self) -> &'static str {
+        match self {
+            Self::Rsp2 => "FM/MW Notch",
+            Self::Rsp1a | Self::Rsp1b | Self::RspDuo | Self::RspDx | Self::RspDxR2 | Self::NRspSt => {
+                "FM/DAB Notch"
+            }
+            _ => "",
+        }
+    }
+
+    pub fn has_bias_tee(self) -> bool {
+        self.flavour().has_expander()
+    }
+
+    pub fn lna_label(self) -> &'static str {
+        if self.flavour().has_expander() {
+            "LNA"
+        } else {
+            "Tuner LNA"
+        }
+    }
+
+    pub fn default_gain_db(self) -> i32 {
+        match self {
+            Self::Rsp1OrClone | Self::Msi2500Pps | Self::MiricsTv => 43,
+            Self::Rsp2 => 45,
+            _ => 48,
+        }
+    }
+
+    /// `(self_powered, max_ma)` matching `libmirisdr-6/src/devices.c:19-31`.
+    pub fn power_config(self) -> (bool, u16) {
+        match self {
+            Self::NRspSt => (true, 10),
+            _ => (false, 500),
+        }
+    }
+
+    /// Deterministic `<= 12` ASCII serial for boards without an SPI EEPROM (`1df7:2500` RSP1 / clones)
+    /// so Chromium WebUSB grants persistent permission across RAM firmware re-enumerations.
+    pub fn fallback_ram_serial(self, pid: u16) -> String {
+        match self {
+            Self::Rsp1OrClone => "RSP1-2500".to_string(),
+            _ => format!("MIRI-{pid:04X}"),
+        }
+    }
+
+    /// Clears front-end settings that the detected board does not physically have
+    /// (preventing stale antenna/notch/Bias-T state when switching e.g. RSP1A <-> RSP1 clone).
+    pub fn sanitize_settings(self, antenna_port: &mut u8, fm_dab_notch: &mut bool, bias_tee: &mut bool) {
+        if !self.antennas().iter().any(|(code, _)| *code == *antenna_port) {
+            *antenna_port = 0;
+        }
+        if !self.has_notch() {
+            *fm_dab_notch = false;
+        }
+        if !self.has_bias_tee() {
+            *bias_tee = false;
+        }
+    }
+
+    /// Applies optimal default sample-rate, gain, LNA, antenna, notch, and Bias-T presets for `self`.
+    pub fn apply_preset(
+        self,
+        sample_rate_hz: &mut u32,
+        gain_db: &mut i32,
+        lna_enable: &mut bool,
+        antenna_port: &mut u8,
+        fm_dab_notch: &mut bool,
+        bias_tee: &mut bool,
+    ) {
+        *sample_rate_hz = 2_000_000;
+        *gain_db = self.default_gain_db();
+        *lna_enable = true;
+        *antenna_port = 0;
+        *fm_dab_notch = false;
+        *bias_tee = false;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MiriHwFlavour {
-    Default,  // RSP1 / plain MSi2500 / MSI.SDR
+    Default,  // RSP1 / plain MSi2500 / MSI.SDR clones
     Rsp1a,    // 1df7:3000 SDRplay RSP1A
     Rsp1b,    // 1df7:3050 SDRplay RSP1B
     Rsp2,     // 1df7:3010 SDRplay RSP2 / RSP2pro
     RspDuo,   // 1df7:3020 SDRplay RSPduo
-    RspDxR2,  // 1df7:3030 RSPdx / 1df7:3060 RSPdx-R2
+    RspDxR2,  // 1df7:3030 RSPdx / 1df7:3060 RSPdx-R2 / 1df7:3040 nRSP-ST
     MiricsTv, // Hauppauge / AverMedia / IO-DATA / Logitec TV sticks
 }
 
 impl MiriHwFlavour {
     pub fn from_vid_pid(vid: u16, pid: u16) -> Self {
-        match (vid, pid) {
-            (0x1df7, 0x3000) => Self::Rsp1a,
-            (0x1df7, 0x3050) => Self::Rsp1b,
-            (0x1df7, 0x3010) => Self::Rsp2,
-            (0x1df7, 0x3020) => Self::RspDuo,
-            (0x1df7, 0x3030) | (0x1df7, 0x3060) => Self::RspDxR2,
-            (0x2040, 0xd300)
-            | (0x07ca, 0x8591)
-            | (0x04bb, 0x0537)
-            | (0x0511, 0x0037) => Self::MiricsTv,
-            _ => Self::Default,
-        }
+        SdrplayModel::from_vid_pid_serial(vid, pid, "").flavour()
+    }
+
+    pub fn from_vid_pid_serial(vid: u16, pid: u16, serial: &str) -> Self {
+        SdrplayModel::from_vid_pid_serial(vid, pid, serial).flavour()
     }
 
     pub fn has_expander(self) -> bool {
@@ -100,13 +344,15 @@ impl MiriHwFlavour {
 pub fn matches_vid_pid(vid: u16, pid: u16) -> bool {
     matches!(
         (vid, pid),
-        (0x1df7, 0x2500) // SDRplay RSP1 / Mirics MSi2500 / MSI.SDR
+        (0x1df7, 0x2500) // SDRplay RSP1 / Mirics MSi2500 / MSI.SDR clone
             | (0x1df7, 0x3000) // SDRplay RSP1A
             | (0x1df7, 0x3010) // SDRplay RSP2 / RSP2pro
             | (0x1df7, 0x3020) // SDRplay RSPduo
             | (0x1df7, 0x3030) // SDRplay RSPdx
+            | (0x1df7, 0x3040) // SDRplay nRSP-ST
             | (0x1df7, 0x3050) // SDRplay RSP1B
             | (0x1df7, 0x3060) // SDRplay RSPdx-R2
+            | (0x16d0, 0x158c) // BertoldVdb MSI2500-PPS
             | (0x2040, 0xd300) // Hauppauge MSi2500
             | (0x07ca, 0x8591) // AverMedia MSi2500
             | (0x04bb, 0x0537) // IO-DATA MSi2500
@@ -115,16 +361,11 @@ pub fn matches_vid_pid(vid: u16, pid: u16) -> bool {
 }
 
 pub fn variant_name(vid: u16, pid: u16) -> &'static str {
-    match (vid, pid) {
-        (0x1df7, 0x2500) => "SDRplay RSP1 / MSi2500",
-        (0x1df7, 0x3000) => "SDRplay RSP1A",
-        (0x1df7, 0x3010) => "SDRplay RSP2 / RSP2pro",
-        (0x1df7, 0x3020) => "SDRplay RSPduo",
-        (0x1df7, 0x3030) => "SDRplay RSPdx",
-        (0x1df7, 0x3050) => "SDRplay RSP1B",
-        (0x1df7, 0x3060) => "SDRplay RSPdx-R2",
-        _ => "Mirics MSi2500 SDR",
-    }
+    SdrplayModel::from_vid_pid_serial(vid, pid, "").display_name()
+}
+
+pub fn variant_name_with_serial(vid: u16, pid: u16, serial: &str) -> &'static str {
+    SdrplayModel::from_vid_pid_serial(vid, pid, serial).display_name()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,15 +418,21 @@ impl MiriPacketFormat {
 }
 
 pub const MIRISDR_FW_BLOCK: usize = 0x0040;
-pub const MIRISDR_FW_SERIAL_MAX: usize = 63;
+/// Exact 12-character UTF-16LE serial slot in `MSI2500-PPS` (`0x1741..0x175b`, 26 bytes)
+/// immediately preceding the High-Speed USB Configuration Descriptor at `0x175b`
+/// (`libmirisdr-6/include/mirisdr.h:827`). Must NEVER exceed `12` or `cfg0` is overwritten!
+pub const MIRISDR_FW_SERIAL_MAX: usize = 12;
 
-/// Patches `(vid, pid)`, UTF-16LE `serial` string descriptor, and USB `MaxPower` (`500 mA`)
-/// into a mutable copy of the `MSI2500-PPS` 8051 RAM firmware image (`firmware.c:190-335`).
-pub fn patch_msi2500pps_firmware(
+/// Patches `(vid, pid)`, UTF-16LE `serial` string descriptor (max 12 ASCII chars), and USB
+/// power attributes into a mutable copy of the `MSI2500-PPS` 8051 RAM firmware image
+/// (`libmirisdr-6/src/firmware.c:190-355`), strictly guarding `cfg0` & `cfg1` descriptors.
+pub fn patch_msi2500pps_firmware_with_power(
     image: &mut [u8],
     vid: u16,
     pid: u16,
     serial: &str,
+    self_powered: bool,
+    max_ma: u16,
 ) -> Result<(), String> {
     if image.len() < MIRISDR_FW_BLOCK + 24
         || &image[MIRISDR_FW_BLOCK..MIRISDR_FW_BLOCK + 4] != b"BVDB"
@@ -200,51 +447,81 @@ pub fn patch_msi2500pps_firmware(
         return Err("Invalid USB device descriptor pointer in firmware image".to_string());
     }
 
+    let blk_len = image[MIRISDR_FW_BLOCK + 22] as usize;
+    let cfg0_opt = if blk_len >= 22 {
+        Some(u16::from_le_bytes([
+            image[MIRISDR_FW_BLOCK + 20],
+            image[MIRISDR_FW_BLOCK + 21],
+        ]) as usize)
+    } else {
+        None
+    };
+
     // Patch VID & PID
     image[desc_at + 8..desc_at + 10].copy_from_slice(&vid.to_le_bytes());
     image[desc_at + 10..desc_at + 12].copy_from_slice(&pid.to_le_bytes());
 
-    // Patch USB Serial String Descriptor (UTF-16LE ASCII)
+    // Patch USB Serial String Descriptor (UTF-16LE ASCII, strictly bounded below cfg0!)
     let serial_at = u16::from_le_bytes([
         image[MIRISDR_FW_BLOCK + 14],
         image[MIRISDR_FW_BLOCK + 15],
     ]) as usize;
+    let serial_end = serial_at + 2 + 2 * MIRISDR_FW_SERIAL_MAX;
+    if serial_end > image.len() {
+        return Err("Firmware serial string slot exceeds image bounds".to_string());
+    }
+    if let Some(cfg0) = cfg0_opt {
+        if serial_at < cfg0 && serial_end > cfg0 {
+            return Err(format!(
+                "Firmware serial slot (0x{serial_at:04x}..0x{serial_end:04x}) overlaps config descriptor at 0x{cfg0:04x}"
+            ));
+        }
+    }
+
     let clean_serial: Vec<u8> = serial
         .bytes()
         .filter(|&b| (0x20..0x7f).contains(&b))
         .take(MIRISDR_FW_SERIAL_MAX)
         .collect();
-    if serial_at + 2 + 2 * MIRISDR_FW_SERIAL_MAX <= image.len() {
-        let n = clean_serial.len();
-        image[serial_at] = if n > 0 { (2 + 2 * n) as u8 } else { 0 };
-        image[serial_at + 1] = 3; // USB_DT_STRING
-        for i in 0..MIRISDR_FW_SERIAL_MAX {
-            image[serial_at + 2 + 2 * i] = if i < n { clean_serial[i] } else { 0 };
-            image[serial_at + 3 + 2 * i] = 0;
-        }
-        image[desc_at + 16] = if n > 0 { 3 } else { 0 };
+    let n = clean_serial.len();
+    image[serial_at] = if n > 0 { (2 + 2 * n) as u8 } else { 0 };
+    image[serial_at + 1] = 3; // USB_DT_STRING
+    for i in 0..MIRISDR_FW_SERIAL_MAX {
+        image[serial_at + 2 + 2 * i] = if i < n { clean_serial[i] } else { 0 };
+        image[serial_at + 3 + 2 * i] = 0;
     }
+    image[desc_at + 16] = if n > 0 { 3 } else { 0 };
 
-    // Patch bus-powered 500 mA in HS & FS config descriptors if pointers present
-    let blk_len = image[MIRISDR_FW_BLOCK + 22] as usize;
-    if blk_len >= 22 {
-        let cfg0 = u16::from_le_bytes([
-            image[MIRISDR_FW_BLOCK + 20],
-            image[MIRISDR_FW_BLOCK + 21],
-        ]) as usize;
-        if cfg0 + 9 <= image.len() && image[cfg0] == 9 && image[cfg0 + 1] == 2 {
-            let total0 = u16::from_le_bytes([image[cfg0 + 2], image[cfg0 + 3]]) as usize;
-            let cfg1 = cfg0 + total0;
-            image[cfg0 + 7] &= !0x40;
-            image[cfg0 + 8] = 250; // 500 mA
-            if cfg1 + 9 <= image.len() && image[cfg1] == 9 && image[cfg1 + 1] == 2 {
-                image[cfg1 + 7] &= !0x40;
-                image[cfg1 + 8] = 250;
-            }
+    // Patch power attributes in HS & FS config descriptors and verify both remain valid
+    if let Some(cfg0) = cfg0_opt {
+        if cfg0 + 9 > image.len() || image[cfg0] != 9 || image[cfg0 + 1] != 2 {
+            return Err("Corrupt High-Speed USB config descriptor in firmware image".to_string());
+        }
+        let total0 = u16::from_le_bytes([image[cfg0 + 2], image[cfg0 + 3]]) as usize;
+        let cfg1 = cfg0 + total0;
+        if cfg1 + 9 > image.len() || image[cfg1] != 9 || image[cfg1 + 1] != 2 {
+            return Err("Corrupt Full-Speed USB config descriptor in firmware image".to_string());
+        }
+        let clamped_ma = max_ma.min(500);
+        let power_units = ((clamped_ma + 1) / 2) as u8;
+        for &at in &[cfg0, cfg1] {
+            image[at + 7] = (image[at + 7] & !0x40) | if self_powered { 0x40 } else { 0 };
+            image[at + 8] = power_units;
         }
     }
 
     Ok(())
+}
+
+pub fn patch_msi2500pps_firmware(
+    image: &mut [u8],
+    vid: u16,
+    pid: u16,
+    serial: &str,
+) -> Result<(), String> {
+    let model = SdrplayModel::from_vid_pid_serial(vid, pid, serial);
+    let (self_powered, max_ma) = model.power_config();
+    patch_msi2500pps_firmware_with_power(image, vid, pid, serial, self_powered, max_ma)
 }
 
 /// Locates the true 1024-byte `MSi2500` block boundary `0..1024` inside a USB Bulk stream buffer.
@@ -470,19 +747,34 @@ const PLAN_RSP1A: &[PlanRow] = &[
     PlanRow { low_khz: 960_000, mode: MODE_BL,  upconvert: 0, am_port: 0, lo_div: 2,  reg8: 0xea80, if1_low: 0, expander: 0xfdf4, amp_db: 18 },
 ];
 
-const PLAN_RSP1B_DX: &[PlanRow] = &[
-    PlanRow { low_khz: 0,       mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x3dff, amp_db: 0 },
+const PLAN_RSP1B: &[PlanRow] = &[
+    PlanRow { low_khz: 0,       mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x3fff, amp_db: 0 },
     PlanRow { low_khz: 2_000,   mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x3cff, amp_db: 0 },
     PlanRow { low_khz: 12_000,  mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x3eff, amp_db: 0 },
+    PlanRow { low_khz: 30_000,  mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x3d5f, amp_db: 15 },
+    PlanRow { low_khz: 55_000,  mode: MODE_VHF, upconvert: 0, am_port: 0, lo_div: 32, reg8: 0xea80, if1_low: 0, expander: 0xbfdf, amp_db: 25 },
+    PlanRow { low_khz: 108_000, mode: MODE_B3,  upconvert: 0, am_port: 0, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x7fdf, amp_db: 25 },
+    PlanRow { low_khz: 255_000, mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 6, expander: 0x3f5f, amp_db: 24 },
+    PlanRow { low_khz: 280_000, mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 7, expander: 0x3f5f, amp_db: 24 },
+    PlanRow { low_khz: 300_000, mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 7, expander: 0x3c5f, amp_db: 24 },
+    PlanRow { low_khz: 403_000, mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 7, expander: 0x3e5f, amp_db: 24 },
+    PlanRow { low_khz: 420_000, mode: MODE_B45, upconvert: 0, am_port: 0, lo_div: 4,  reg8: 0xea80, if1_low: 0, expander: 0xbfdf, amp_db: 23 },
+    PlanRow { low_khz: 960_000, mode: MODE_BL,  upconvert: 0, am_port: 0, lo_div: 2,  reg8: 0xea80, if1_low: 0, expander: 0x7fdf, amp_db: 19 },
+];
+
+const PLAN_RSPDXR2: &[PlanRow] = &[
+    PlanRow { low_khz: 0,       mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x3dff, amp_db: 0 },
+    PlanRow { low_khz: 2_000,   mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x3cff, amp_db: 0 },
+    PlanRow { low_khz: 12_500,  mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x3eff, amp_db: 0 },
     PlanRow { low_khz: 30_000,  mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x3d5f, amp_db: 15 },
     PlanRow { low_khz: 55_000,  mode: MODE_VHF, upconvert: 0, am_port: 0, lo_div: 32, reg8: 0xea80, if1_low: 0, expander: 0xbfdf, amp_db: 24 },
     PlanRow { low_khz: 108_000, mode: MODE_B3,  upconvert: 0, am_port: 0, lo_div: 16, reg8: 0xea80, if1_low: 0, expander: 0x7fdf, amp_db: 25 },
     PlanRow { low_khz: 255_000, mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 6, expander: 0x3f5f, amp_db: 24 },
     PlanRow { low_khz: 280_000, mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 7, expander: 0x3f5f, amp_db: 24 },
     PlanRow { low_khz: 300_000, mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 7, expander: 0x3c5f, amp_db: 24 },
-    PlanRow { low_khz: 380_000, mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 7, expander: 0x3e5f, amp_db: 24 },
-    PlanRow { low_khz: 420_000, mode: MODE_B45, upconvert: 0, am_port: 0, lo_div: 4,  reg8: 0xea80, if1_low: 0, expander: 0xbfdf, amp_db: 22 },
-    PlanRow { low_khz: 960_000, mode: MODE_BL,  upconvert: 0, am_port: 0, lo_div: 2,  reg8: 0xea80, if1_low: 0, expander: 0x7fdf, amp_db: 18 },
+    PlanRow { low_khz: 350_000, mode: MODE_AM,  upconvert: 1, am_port: 1, lo_div: 16, reg8: 0xea80, if1_low: 7, expander: 0x3e5f, amp_db: 24 },
+    PlanRow { low_khz: 420_000, mode: MODE_B45, upconvert: 0, am_port: 0, lo_div: 4,  reg8: 0xea80, if1_low: 0, expander: 0xbfdf, amp_db: 21 },
+    PlanRow { low_khz: 960_000, mode: MODE_BL,  upconvert: 0, am_port: 0, lo_div: 2,  reg8: 0xea80, if1_low: 0, expander: 0x7fdf, amp_db: 15 },
 ];
 
 const PLAN_RSP2: &[PlanRow] = &[
@@ -673,7 +965,8 @@ pub fn compute_msi001_tune_plan(
     let f = freq_hz.clamp(10_000, 2_000_000_000);
     let table = match flavour {
         MiriHwFlavour::Rsp1a => PLAN_RSP1A,
-        MiriHwFlavour::Rsp1b | MiriHwFlavour::RspDxR2 => PLAN_RSP1B_DX,
+        MiriHwFlavour::Rsp1b => PLAN_RSP1B,
+        MiriHwFlavour::RspDxR2 => PLAN_RSPDXR2,
         MiriHwFlavour::Rsp2 => PLAN_RSP2,
         MiriHwFlavour::RspDuo => PLAN_RSPDUO,
         MiriHwFlavour::MiricsTv => PLAN_MIRICSTV,
@@ -690,8 +983,8 @@ pub fn compute_msi001_tune_plan(
     }
 
     let hiz = antenna_port == 2
-        && matches!(flavour, MiriHwFlavour::Rsp2 | MiriHwFlavour::RspDuo)
-        && f < 30_000_000;
+        && ((matches!(flavour, MiriHwFlavour::Rsp2 | MiriHwFlavour::RspDuo) && f < 30_000_000)
+            || (flavour == MiriHwFlavour::Default && f < 55_000_000));
     let am_port = if hiz { 0 } else { chosen.am_port };
 
     let mut reg0_data: u32 = 0;
@@ -884,20 +1177,105 @@ mod tests {
     }
 
     #[test]
-    fn patches_msi2500pps_firmware_ids_and_serial() {
-        let mut fw = MSI2500PPS_FW.to_vec();
-        patch_msi2500pps_firmware(&mut fw, 0x1df7, 0x3000, "19030DBB96").unwrap();
+    fn patches_msi2500pps_firmware_ids_serial_and_preserves_usb_config_descriptors() {
+        assert_eq!(MIRISDR_FW_SERIAL_MAX, 12);
 
-        let desc_at = u16::from_le_bytes([fw[0x40 + 12], fw[0x40 + 13]]) as usize;
-        assert_eq!(u16::from_le_bytes([fw[desc_at + 8], fw[desc_at + 9]]), 0x1df7);
-        assert_eq!(u16::from_le_bytes([fw[desc_at + 10], fw[desc_at + 11]]), 0x3000);
-        assert_eq!(fw[desc_at + 16], 3);
+        let cfg0 = u16::from_le_bytes([MSI2500PPS_FW[0x40 + 20], MSI2500PPS_FW[0x40 + 21]]) as usize;
+        let total0 = u16::from_le_bytes([MSI2500PPS_FW[cfg0 + 2], MSI2500PPS_FW[cfg0 + 3]]) as usize;
+        let cfg1 = cfg0 + total0;
+        let ser_at = u16::from_le_bytes([MSI2500PPS_FW[0x40 + 14], MSI2500PPS_FW[0x40 + 15]]) as usize;
+        assert_eq!(ser_at + 2 + 2 * MIRISDR_FW_SERIAL_MAX, cfg0);
 
-        let ser_at = u16::from_le_bytes([fw[0x40 + 14], fw[0x40 + 15]]) as usize;
-        assert_eq!(fw[ser_at], (2 + 2 * 10) as u8);
-        assert_eq!(fw[ser_at + 1], 3);
-        assert_eq!(fw[ser_at + 2], b'1');
-        assert_eq!(fw[ser_at + 4], b'9');
+        // 1) Original SDRplay RSP1A (1df7:3000) with 10-char EEPROM serial
+        let mut fw_rsp1a = MSI2500PPS_FW.to_vec();
+        patch_msi2500pps_firmware(&mut fw_rsp1a, 0x1df7, 0x3000, "19030DBB96").unwrap();
+
+        let desc_at = u16::from_le_bytes([fw_rsp1a[0x40 + 12], fw_rsp1a[0x40 + 13]]) as usize;
+        assert_eq!(u16::from_le_bytes([fw_rsp1a[desc_at + 8], fw_rsp1a[desc_at + 9]]), 0x1df7);
+        assert_eq!(u16::from_le_bytes([fw_rsp1a[desc_at + 10], fw_rsp1a[desc_at + 11]]), 0x3000);
+        assert_eq!(fw_rsp1a[desc_at + 16], 3);
+
+        assert_eq!(fw_rsp1a[ser_at], (2 + 2 * 10) as u8);
+        assert_eq!(fw_rsp1a[ser_at + 1], 3);
+        assert_eq!(fw_rsp1a[ser_at + 2], b'1');
+        assert_eq!(fw_rsp1a[ser_at + 4], b'9');
+
+        // Verify High-Speed (cfg0) & Full-Speed (cfg1) USB Configuration Descriptors are 100% intact!
+        assert_eq!(&fw_rsp1a[cfg0..cfg0 + 9], &[0x09, 0x02, 0x52, 0x00, 0x01, 0x01, 0x00, 0x80, 0xfa]);
+        assert_eq!(&fw_rsp1a[cfg0 + 9..cfg1], &MSI2500PPS_FW[cfg0 + 9..cfg1]);
+        assert_eq!(&fw_rsp1a[cfg1..cfg1 + 9], &[0x09, 0x02, 0x12, 0x00, 0x01, 0x01, 0x00, 0x80, 0xfa]);
+        assert_eq!(&fw_rsp1a[cfg1 + 9..], &MSI2500PPS_FW[cfg1 + 9..]);
+
+        // 2) RSP1 / RSP1 clone (1df7:2500) with fallback serial + overlong serial truncation test
+        let mut fw_rsp1 = MSI2500PPS_FW.to_vec();
+        patch_msi2500pps_firmware(&mut fw_rsp1, 0x1df7, 0x2500, "RSP1-2500-EXTRA-LONG").unwrap();
+        assert_eq!(u16::from_le_bytes([fw_rsp1[desc_at + 8], fw_rsp1[desc_at + 9]]), 0x1df7);
+        assert_eq!(u16::from_le_bytes([fw_rsp1[desc_at + 10], fw_rsp1[desc_at + 11]]), 0x2500);
+        assert_eq!(fw_rsp1[ser_at], (2 + 2 * 12) as u8);
+        assert_eq!(&fw_rsp1[cfg0..cfg1], &MSI2500PPS_FW[cfg0..cfg1]);
+        assert_eq!(&fw_rsp1[cfg1..], &MSI2500PPS_FW[cfg1..]);
+
+        // 3) Self-powered nRSP-ST (1df7:3040) sets bmAttributes self-powered bit (0x40) & 10 mA (5 units)
+        let mut fw_nrsp = MSI2500PPS_FW.to_vec();
+        patch_msi2500pps_firmware(&mut fw_nrsp, 0x1df7, 0x3040, "2400112233").unwrap();
+        assert_eq!(fw_nrsp[cfg0 + 7] & 0x40, 0x40);
+        assert_eq!(fw_nrsp[cfg0 + 8], 5);
+        assert_eq!(fw_nrsp[cfg1 + 7] & 0x40, 0x40);
+        assert_eq!(fw_nrsp[cfg1 + 8], 5);
+    }
+
+    #[test]
+    fn autodetects_all_sdrplay_and_mirics_models_and_sanitizes_presets() {
+        assert_eq!(
+            SdrplayModel::from_vid_pid_serial(0x1df7, 0x2500, ""),
+            SdrplayModel::Rsp1OrClone
+        );
+        assert_eq!(
+            SdrplayModel::from_vid_pid_serial(0x1df7, 0x3000, "19030DBB96"),
+            SdrplayModel::Rsp1a
+        );
+        assert_eq!(
+            SdrplayModel::from_vid_pid_serial(0x16d0, 0x158c, "H-19030DBB96"),
+            SdrplayModel::Rsp1a
+        );
+        assert_eq!(
+            SdrplayModel::from_vid_pid_serial(0x16d0, 0x158c, "B-2401001234"),
+            SdrplayModel::Rsp1b
+        );
+        assert_eq!(
+            SdrplayModel::from_vid_pid_serial(0x1df7, 0x3010, ""),
+            SdrplayModel::Rsp2
+        );
+        assert_eq!(
+            SdrplayModel::from_vid_pid_serial(0x1df7, 0x3020, ""),
+            SdrplayModel::RspDuo
+        );
+        assert_eq!(
+            SdrplayModel::from_vid_pid_serial(0x1df7, 0x3060, ""),
+            SdrplayModel::RspDxR2
+        );
+
+        let mut ant = 1u8; // Port B (not valid on RSP1 clone or RSP1A)
+        let mut notch = true;
+        let mut bias = true;
+        SdrplayModel::Rsp1OrClone.sanitize_settings(&mut ant, &mut notch, &mut bias);
+        assert_eq!(ant, 0);
+        assert!(!notch);
+        assert!(!bias);
+
+        let mut ant_rsp1a = 2u8;
+        let mut notch_rsp1a = true;
+        let mut bias_rsp1a = true;
+        SdrplayModel::Rsp1a.sanitize_settings(&mut ant_rsp1a, &mut notch_rsp1a, &mut bias_rsp1a);
+        assert_eq!(ant_rsp1a, 0);
+        assert!(notch_rsp1a);
+        assert!(bias_rsp1a);
+
+        // Verify 5-port RSP1 clone HF AM_PORT1 option (<55 MHz)
+        let p_am2 = compute_msi001_tune_plan(7_100_000, 2_000_000, MiriHwFlavour::Default, 0);
+        let p_am1 = compute_msi001_tune_plan(7_100_000, 2_000_000, MiriHwFlavour::Default, 2);
+        assert_eq!(p_am2.band, MiriBand::Am2);
+        assert_eq!(p_am1.band, MiriBand::Am1);
     }
 }
 
@@ -905,9 +1283,11 @@ mod tests {
 pub mod driver {
     use super::{
         build_expander_words, compute_adc_pll_regs, compute_msi001_tune_plan,
-        patch_msi2500pps_firmware, pll_divider_candidates, variant_name, MiriBand, MiriHwFlavour,
-        MiriPacketFormat, FILTERS_JSON, MIRISDR_FW_BLOCK, MSI2500PPS_FW, RSP_RAM_BOOTED_PREFIX,
+        patch_msi2500pps_firmware, pll_divider_candidates, variant_name_with_serial, MiriBand,
+        MiriHwFlavour, MiriPacketFormat, SdrplayDetectedInfo, SdrplayFwState, SdrplayModel,
+        FILTERS_JSON, MIRISDR_FW_BLOCK, MSI2500PPS_FW, RSP_RAM_BOOTED_PREFIX,
     };
+    use crate::hardware::js_bridge;
     use crate::hardware::webusb::{io, UsbDeviceInfo};
 
     const CMD_RESET: u8 = 0x40;
@@ -975,14 +1355,17 @@ pub mod driver {
         ) -> Result<(Self, Option<UsbDeviceInfo>), String> {
             let vid = dev_info.vendor_id;
             let pid = dev_info.product_id;
-            let flavour = MiriHwFlavour::from_vid_pid(vid, pid);
+            let model = SdrplayModel::from_vid_pid_serial(vid, pid, &dev_info.serial_number);
+            let flavour = model.flavour();
+            let model_name = variant_name_with_serial(vid, pid, &dev_info.serial_number);
 
             log::info!(
-                "[SDRplay] Opening {} ({:04x}:{:04x}, SN='{}', flavour={:?}, prefer_isoc={})",
-                variant_name(vid, pid),
+                "[SDRplay] Opening {} ({:04x}:{:04x}, SN='{}', model={:?}, flavour={:?}, prefer_isoc={})",
+                model_name,
                 vid,
                 pid,
                 dev_info.serial_number,
+                model,
                 flavour,
                 prefer_isoc
             );
@@ -994,7 +1377,7 @@ pub mod driver {
                 vid,
                 pid,
                 serial: dev_info.serial_number.clone(),
-                model_name: variant_name(vid, pid),
+                model_name,
                 flavour,
                 fw_ours: false,
                 prefer_isoc,
@@ -1045,6 +1428,9 @@ pub mod driver {
                 let new_dev = s.upload_and_boot_ram_firmware().await?;
                 s.dev_id = new_dev.id;
                 s.serial = new_dev.serial_number.clone();
+                let updated_model = SdrplayModel::from_vid_pid_serial(s.vid, s.pid, &s.serial);
+                s.flavour = updated_model.flavour();
+                s.model_name = updated_model.display_name();
                 s.fw_ours = true;
                 rebound_dev = Some(new_dev);
             } else {
@@ -1075,22 +1461,31 @@ pub mod driver {
             Ok((s, rebound_dev))
         }
 
-        pub async fn preboot_mask_rom_on_pair(
-            dev_info: &UsbDeviceInfo,
-        ) -> Result<Option<UsbDeviceInfo>, String> {
+        /// Non-destructive, 100% read-only probe of a paired SDRplay / Mirics USB device.
+        /// Identifies the exact `SdrplayModel`, firmware state (`MaskRom`, `Msi2500PpsRam`,
+        /// or `NativeFw`), and factory SPI EEPROM serial (when present) **without** sending
+        /// `CMD_RESET`, so pairing in Chrome NEVER disconnects the device from the USB bus.
+        pub async fn probe_connected_board(dev_info: &UsbDeviceInfo) -> SdrplayDetectedInfo {
             let vid = dev_info.vendor_id;
             let pid = dev_info.product_id;
-            if vid != 0x1df7 || !dev_info.serial_number.is_empty() {
-                return Ok(None);
+            let mut info = SdrplayDetectedInfo::from_usb_basic(
+                vid,
+                pid,
+                &dev_info.serial_number,
+                &dev_info.product_name,
+            );
+
+            if io::open_and_claim(dev_info.id, 1, 0, 0).await.is_err() {
+                return info;
             }
-            let flavour = MiriHwFlavour::from_vid_pid(vid, pid);
-            let _ = io::open_and_claim(dev_info.id, 1, 0, 0).await?;
+
+            let flavour = info.model.flavour();
             let probe = Self {
                 dev_id: dev_info.id,
                 vid,
                 pid,
-                serial: String::new(),
-                model_name: variant_name(vid, pid),
+                serial: dev_info.serial_number.clone(),
+                model_name: info.model.display_name(),
                 flavour,
                 fw_ours: false,
                 prefer_isoc: false,
@@ -1109,23 +1504,35 @@ pub mod driver {
                 exp_iodir: [0xffff, 0xffff],
                 sample_rate_hz: 2_000_000,
             };
+
             let fw_hdr = probe
                 .read_xdata(MIRISDR_FW_BLOCK as u16, 16)
                 .await
                 .unwrap_or_default();
-            if (fw_hdr.len() >= 12 && &fw_hdr[0..4] == b"BVDB") || !probe.is_running_from_rom().await {
-                io::close(dev_info.id).await;
-                return Ok(None);
+            if fw_hdr.len() >= 12 && &fw_hdr[0..4] == b"BVDB" {
+                info.fw_state = SdrplayFwState::Msi2500PpsRam;
+            } else if probe.is_running_from_rom().await {
+                info.fw_state = SdrplayFwState::MaskRom;
+                if info.serial.is_empty() && (vid, pid) != (0x1df7, 0x2500) {
+                    if let Some(ee_sn) = probe.probe_eeprom_serial().await {
+                        info.serial = ee_sn;
+                        info.model = SdrplayModel::from_vid_pid_serial(vid, pid, &info.serial);
+                    }
+                }
+            } else {
+                info.fw_state = SdrplayFwState::NativeFw;
             }
+
+            io::close(dev_info.id).await;
             log::info!(
-                "[SDRplay] Pre-booting MSI2500-PPS RAM firmware during Pair USB SDR on {} ({:04x}:{:04x})...",
-                probe.model_name,
+                "[SDRplay] Auto-detected {} ({:04x}:{:04x}, SN='{}', state={})",
+                info.model.display_name(),
                 vid,
-                pid
+                pid,
+                info.serial,
+                info.fw_state.badge()
             );
-            let booted = probe.upload_and_boot_ram_firmware().await?;
-            io::close(booted.id).await;
-            Ok(Some(booted))
+            info
         }
 
         async fn read_xdata(&self, addr: u16, len: usize) -> Result<Vec<u8>, String> {
@@ -1261,16 +1668,20 @@ pub mod driver {
         }
 
         async fn upload_and_boot_ram_firmware(&self) -> Result<UsbDeviceInfo, String> {
+            let model = SdrplayModel::from_vid_pid_serial(self.vid, self.pid, &self.serial);
             let ee_serial = self
                 .probe_eeprom_serial()
                 .await
-                .unwrap_or_else(|| format!("TEKKSDR-{:04X}", self.pid));
+                .unwrap_or_else(|| model.fallback_ram_serial(self.pid));
+            let serial_already_authorized = js_bridge::js_is_known_rsp_serial(&ee_serial);
             log::info!(
-                "[SDRplay] Patching MSI2500-PPS firmware ({} B) with ID {:04x}:{:04x} and EEPROM serial '{}'",
+                "[SDRplay] Patching MSI2500-PPS firmware ({} B) for {} ({:04x}:{:04x}) with serial '{}' (known={})",
                 MSI2500PPS_FW.len(),
+                model.display_name(),
                 self.vid,
                 self.pid,
-                ee_serial
+                ee_serial,
+                serial_already_authorized
             );
 
             let mut fw_img = MSI2500PPS_FW.to_vec();
@@ -1294,15 +1705,17 @@ pub mod driver {
             log::info!(
                 "[SDRplay] Firmware uploaded; booting MSi2500 RAM (CMD_RESET wValue=1)..."
             );
-            // Device disconnects from USB immediately upon booting RAM
+            // Device briefly re-enumerates on USB High-Speed as MSI2500-PPS with intact HS/FS descriptors
             let _ = io::vendor_out(self.dev_id, CMD_RESET, 1, 0, &[]).await;
             io::evict(self.dev_id).await;
 
-            // Wait up to ~4.5 s for USB High-Speed re-enumeration + Linux udev ACL grant;
-            // if Chrome already knows this serial from an earlier session, getDevices() returns it with zero prompts.
+            // If Chrome already granted persistent permission to this serial, wait up to 5.5 s for udev ACLs.
+            // On very first boot in this browser, poll 900 ms and open Chrome's live chooser while the
+            // user's Play click activation (<5 s) is still valid so it connects in the same flow!
+            let poll_ticks = if serial_already_authorized { 55 } else { 9 };
             let mut found_dev: Option<UsbDeviceInfo> = None;
-            for _ in 0..28 {
-                sleep_ms(160).await;
+            for _ in 0..poll_ticks {
+                sleep_ms(100).await;
                 if let Ok(list) = io::list_paired().await {
                     if let Some(d) = list.into_iter().find(|d| {
                         d.vendor_id == self.vid
@@ -1317,6 +1730,7 @@ pub mod driver {
 
             let new_dev = match found_dev {
                 Some(d) => {
+                    js_bridge::js_mark_known_rsp_serial(&d.serial_number);
                     log::info!(
                         "[SDRplay] Reconnected automatically to booted RAM firmware: {}",
                         d.display_label()
@@ -1328,12 +1742,18 @@ pub mod driver {
                         "[SDRplay] Requesting one-time WebUSB authorization for booted RAM firmware (SN '{}')...",
                         ee_serial
                     );
-                    io::request_device(FILTERS_JSON).await.map_err(|e| {
-                        log::info!(
-                            "[SDRplay] RAM firmware booted (SN '{ee_serial}'); fresh user gesture needed for first-time WebUSB authorization ({e})"
-                        );
-                        format!("{RSP_RAM_BOOTED_PREFIX}{ee_serial}")
-                    })?
+                    match io::request_device(FILTERS_JSON).await {
+                        Ok(d) => {
+                            js_bridge::js_mark_known_rsp_serial(&d.serial_number);
+                            d
+                        }
+                        Err(e) => {
+                            log::info!(
+                                "[SDRplay] RAM firmware booted (SN '{ee_serial}'); click Play or Pair USB SDR once to authorize ({e})"
+                            );
+                            return Err(format!("{RSP_RAM_BOOTED_PREFIX}{ee_serial}"));
+                        }
+                    }
                 }
             };
 
@@ -1550,12 +1970,9 @@ pub mod driver {
                 }
                 self.write_reg(0x08, self.reg8).await?;
             } else {
-                let bias_bit = if bias_tee && self.flavour != MiriHwFlavour::MiricsTv {
-                    1u32 << (3 + 8)
-                } else {
-                    0
-                };
-                self.write_reg(0x08, self.reg8 | bias_bit).await?;
+                // On RSP1 / MSi2500 clones (1df7:2500) and Mirics TV sticks, GPIO_0..3 in reg 0x08
+                // control RF band switches or EEPROM CS directly - never alter them with notch/Bias-T bits!
+                self.write_reg(0x08, self.reg8).await?;
             }
 
             // Program MSi001 tuner over reg 0x09 (reg2 last among synth regs to trigger VCO calibration)
@@ -1666,19 +2083,8 @@ pub mod driver {
                     let _ = self.expander_send(1, word2).await?;
                 }
             } else {
-                let bias_bit = if bias_tee && self.flavour != MiriHwFlavour::MiricsTv {
-                    1u32 << (3 + 8)
-                } else {
-                    0
-                };
-                let notch_mask = if fm_dab_notch && self.flavour == MiriHwFlavour::Default {
-                    (1u32 << 8) | (1u32 << 10)
-                } else {
-                    0
-                };
-                let _ = self
-                    .write_reg(0x08, (self.reg8 | bias_bit) ^ notch_mask)
-                    .await;
+                // Preserve exact RF band-filter GPIO word in reg 0x08 on non-expander boards (RSP1 / clones)
+                let _ = self.write_reg(0x08, self.reg8).await;
             }
 
             let mut reg1_data: u32 = gr_bb & 0x3f;

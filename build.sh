@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 echo "[TekkSDR] Building static WebAssembly bundle into web/pkg..."
+rm -rf web/pkg/snippets
 wasm-pack build --target web --release --out-dir web/pkg
 rm -f web/pkg/.gitignore
 

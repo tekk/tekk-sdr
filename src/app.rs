@@ -34,6 +34,7 @@ pub struct TelemetrySnapshot {
     pub transport: String,
     pub last_error: Option<String>,
     pub paired_usb_devices: Vec<String>,
+    pub detected_sdrplay_model: Option<String>,
     pub sample_rate_hz: u32,
     pub center_freq_hz: u64,
     pub vfo_freq_hz: u64,
@@ -154,6 +155,7 @@ pub struct TekkSdrApp {
     pending_geo_update: Rc<RefCell<Option<GeoLocationInfo>>>,
     software_warning_dismissed: bool,
     mobile_layout_initialized: bool,
+    last_auto_switched_usb_id: Option<u32>,
 
     last_fft_instant: Instant,
     last_rate_instant: Instant,
@@ -205,6 +207,7 @@ impl TekkSdrApp {
             pending_geo_update: Rc::new(RefCell::new(None)),
             software_warning_dismissed: false,
             mobile_layout_initialized: false,
+            last_auto_switched_usb_id: None,
             last_fft_instant: now,
             last_rate_instant: now,
         };
@@ -436,6 +439,74 @@ impl TekkSdrApp {
     }
 
     fn pump_dsp_and_telemetry(&mut self, ctx: &egui::Context) {
+        if js_bridge::js_take_usb_hotplug_dirty() {
+            self.hardware.refresh_paired_usb();
+            ctx.request_repaint();
+        }
+
+        if !self.hardware.is_running() {
+            let (auto_kind, auto_rsp_preset, fallback_usb_switch) = {
+                let mut st = self.hardware.shared.borrow_mut();
+                let k = st.pending_autodetect_kind.take();
+                let p = st.pending_sdrplay_preset.take();
+                let has_cur = st
+                    .paired_usb_devices
+                    .iter()
+                    .any(|d| self.source_cfg.kind.matches_usb_device(d));
+                let fallback = if k.is_none() && self.source_cfg.kind.is_webusb() && !has_cur {
+                    // Prefer an authorized SDRplay/Mirics device first, else the first connected WebUSB SDR
+                    st.paired_usb_devices
+                        .iter()
+                        .find(|d| SourceKind::SdrplayUsb.matches_usb_device(d))
+                        .or_else(|| st.paired_usb_devices.first())
+                        .and_then(|d| {
+                            if self.last_auto_switched_usb_id != Some(d.id) {
+                                SourceKind::detect_from_usb(d).map(|dk| (d.id, dk))
+                            } else {
+                                None
+                            }
+                        })
+                } else {
+                    None
+                };
+                (k, p, fallback)
+            };
+
+            if let Some(new_kind) = auto_kind {
+                log::info!(
+                    "[TekkSDR] Auto-selected WebUSB source: {}",
+                    new_kind.label()
+                );
+                self.source_cfg.kind = new_kind;
+                self.source_cfg.sample_rate_hz = new_kind.default_sample_rate_hz();
+                self.hardware.on_source_kind_changed(new_kind);
+                ctx.request_repaint();
+            } else if let Some((usb_id, new_kind)) = fallback_usb_switch {
+                self.last_auto_switched_usb_id = Some(usb_id);
+                log::info!(
+                    "[TekkSDR] Auto-detected connected WebUSB device -> switched source to {}",
+                    new_kind.label()
+                );
+                self.source_cfg.kind = new_kind;
+                self.source_cfg.sample_rate_hz = new_kind.default_sample_rate_hz();
+                self.hardware.on_source_kind_changed(new_kind);
+                ctx.request_repaint();
+            }
+
+            if let Some(rsp_model) = auto_rsp_preset {
+                self.source_cfg.apply_sdrplay_model_preset(rsp_model);
+                log::info!(
+                    "[SDRplay] Applied hardware presets for {} (rate={} S/s, gain={} dB, notch={}, bias_t={})",
+                    rsp_model.display_name(),
+                    self.source_cfg.sample_rate_hz,
+                    self.source_cfg.sdrplay_gain_db,
+                    rsp_model.has_notch(),
+                    rsp_model.has_bias_tee()
+                );
+                ctx.request_repaint();
+            }
+        }
+
         let maybe_geo = self.pending_geo_update.borrow_mut().take();
         if let Some(geo_info) = maybe_geo {
             log::info!(
@@ -591,6 +662,10 @@ impl TekkSdrApp {
                     .iter()
                     .map(|d| d.display_label())
                     .collect(),
+                detected_sdrplay_model: st
+                    .detected_sdrplay
+                    .as_ref()
+                    .map(|info| info.model.display_name().to_string()),
                 sample_rate_hz: self.effective_sample_rate(),
                 center_freq_hz: self.center_freq_hz,
                 vfo_freq_hz: self.vfo_freq_hz,

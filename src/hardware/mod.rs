@@ -157,6 +157,15 @@ impl SourceKind {
             _ => false,
         }
     }
+
+    pub fn detect_from_usb(dev: &UsbDeviceInfo) -> Option<SourceKind> {
+        for kind in Self::ALL {
+            if kind.is_webusb() && kind.matches_usb_device(dev) {
+                return Some(kind);
+            }
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,6 +277,25 @@ impl SourceSettings {
     pub fn target_address_space(&self) -> AddressSpaceKind {
         network::classify_host_space(&self.ws_url)
     }
+
+    pub fn sanitize_for_sdrplay_model(&mut self, model: webusb::sdrplay::SdrplayModel) {
+        model.sanitize_settings(
+            &mut self.sdrplay_antenna_port,
+            &mut self.sdrplay_fm_dab_notch,
+            &mut self.bias_tee,
+        );
+    }
+
+    pub fn apply_sdrplay_model_preset(&mut self, model: webusb::sdrplay::SdrplayModel) {
+        model.apply_preset(
+            &mut self.sample_rate_hz,
+            &mut self.sdrplay_gain_db,
+            &mut self.sdrplay_lna_enable,
+            &mut self.sdrplay_antenna_port,
+            &mut self.sdrplay_fm_dab_notch,
+            &mut self.bias_tee,
+        );
+    }
 }
 
 impl Default for SourceSettings {
@@ -351,6 +379,10 @@ pub struct SharedHardwareState {
     pub last_error: Option<String>,
     pub paired_usb_devices: Vec<UsbDeviceInfo>,
     pub selected_usb_id: Option<u32>,
+    pub detected_sdrplay: Option<webusb::sdrplay::SdrplayDetectedInfo>,
+    pub last_sdrplay_preset_key: String,
+    pub pending_autodetect_kind: Option<SourceKind>,
+    pub pending_sdrplay_preset: Option<webusb::sdrplay::SdrplayModel>,
     pub audio_iq_inputs: Vec<AudioIqInputInfo>,
     pub funcube_hid_label: Option<String>,
     pub local_network_perm: LocalNetworkPermState,
@@ -375,6 +407,10 @@ impl Default for SharedHardwareState {
             last_error: None,
             paired_usb_devices: Vec::new(),
             selected_usb_id: None,
+            detected_sdrplay: None,
+            last_sdrplay_preset_key: String::new(),
+            pending_autodetect_kind: None,
+            pending_sdrplay_preset: None,
             audio_iq_inputs: Vec::new(),
             funcube_hid_label: None,
             local_network_perm: LocalNetworkPermState::Unknown,
@@ -415,6 +451,15 @@ impl SharedHardwareState {
             self.iq_chunks.pop_front();
         }
         self.iq_chunks.push_back(chunk);
+    }
+
+    pub fn record_sdrplay_detection(&mut self, info: webusb::sdrplay::SdrplayDetectedInfo) {
+        let key = info.preset_key();
+        if self.last_sdrplay_preset_key != key {
+            self.last_sdrplay_preset_key = key;
+            self.pending_sdrplay_preset = Some(info.model);
+        }
+        self.detected_sdrplay = Some(info);
     }
 }
 
@@ -542,15 +587,77 @@ impl HardwareController {
             let shared = self.shared.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 if let Ok(list) = webusb::io::list_paired().await {
-                    let mut st = shared.borrow_mut();
-                    let sel_still_live = st
-                        .selected_usb_id
-                        .map(|id| list.iter().any(|d| d.id == id))
-                        .unwrap_or(false);
-                    if !sel_still_live {
-                        st.selected_usb_id = list.first().map(|d| d.id);
+                    let probe_target = {
+                        let mut st = shared.borrow_mut();
+                        let sel_still_live = st
+                            .selected_usb_id
+                            .map(|id| list.iter().any(|d| d.id == id))
+                            .unwrap_or(false);
+                        if !sel_still_live {
+                            st.selected_usb_id = list.first().map(|d| d.id);
+                        }
+                        let active_rsp = st
+                            .selected_usb_id
+                            .and_then(|id| {
+                                list.iter().find(|d| {
+                                    d.id == id && SourceKind::SdrplayUsb.matches_usb_device(d)
+                                })
+                            })
+                            .or_else(|| {
+                                list.iter()
+                                    .find(|d| SourceKind::SdrplayUsb.matches_usb_device(d))
+                            })
+                            .cloned();
+
+                        if active_rsp.is_none() {
+                            st.detected_sdrplay = None;
+                        } else if let Some(ref rsp_dev) = active_rsp {
+                            let basic = webusb::sdrplay::SdrplayDetectedInfo::from_usb_basic(
+                                rsp_dev.vendor_id,
+                                rsp_dev.product_id,
+                                &rsp_dev.serial_number,
+                                &rsp_dev.product_name,
+                            );
+                            let already_probed_same = st
+                                .detected_sdrplay
+                                .as_ref()
+                                .map(|prev| {
+                                    prev.vid == rsp_dev.vendor_id
+                                        && prev.pid == rsp_dev.product_id
+                                        && (prev.serial == rsp_dev.serial_number
+                                            || rsp_dev.serial_number.is_empty())
+                                        && prev.fw_state != webusb::sdrplay::SdrplayFwState::Unknown
+                                })
+                                .unwrap_or(false);
+                            if !already_probed_same {
+                                st.record_sdrplay_detection(basic);
+                            }
+                        }
+
+                        let can_probe = !st.running && !st.connecting;
+                        st.paired_usb_devices = list;
+                        if can_probe {
+                            active_rsp.filter(|d| {
+                                st.detected_sdrplay
+                                    .as_ref()
+                                    .map(|p| p.fw_state == webusb::sdrplay::SdrplayFwState::Unknown)
+                                    .unwrap_or(true)
+                                    || d.serial_number.is_empty()
+                            })
+                        } else {
+                            None
+                        }
+                    };
+
+                    if let Some(rsp_dev) = probe_target {
+                        let info =
+                            webusb::sdrplay::driver::SdrplayUsb::probe_connected_board(&rsp_dev)
+                                .await;
+                        let mut st = shared.borrow_mut();
+                        if !st.running && !st.connecting {
+                            st.record_sdrplay_detection(info);
+                        }
                     }
-                    st.paired_usb_devices = list;
                 }
             });
         }
@@ -602,78 +709,88 @@ impl HardwareController {
         #[cfg(target_arch = "wasm32")]
         {
             let shared = self.shared.clone();
-            let filters = kind.usb_filters_json();
-            wasm_bindgen_futures::spawn_local(async move {
-                match webusb::io::request_device(filters).await {
-                    Ok(dev) => {
-                        let mask_rom_id = dev.id;
-                        if kind == SourceKind::SdrplayUsb && dev.serial_number.is_empty() {
-                            {
-                                let mut st = shared.borrow_mut();
-                                st.last_error = None;
-                                st.status_message =
-                                    "Booting SDRplay RAM firmware...".to_string();
-                            }
-                            match webusb::sdrplay::driver::SdrplayUsb::preboot_mask_rom_on_pair(&dev)
-                                .await
-                            {
-                                Ok(Some(booted)) => {
-                                    let mut st = shared.borrow_mut();
-                                    st.paired_usb_devices
-                                        .retain(|d| d.id != mask_rom_id && d.id != booted.id);
-                                    st.last_error = None;
-                                    st.status_message =
-                                        format!("Paired {}", booted.display_label());
-                                    st.selected_usb_id = Some(booted.id);
-                                    st.paired_usb_devices.push(booted);
-                                    return;
-                                }
-                                Err(err) => {
-                                    if let Some(sn) =
-                                        err.strip_prefix(webusb::sdrplay::RSP_RAM_BOOTED_PREFIX)
-                                    {
-                                        let refreshed =
-                                            webusb::io::list_paired().await.unwrap_or_default();
-                                        let mut st = shared.borrow_mut();
-                                        st.paired_usb_devices = refreshed;
-                                        st.selected_usb_id = st
-                                            .paired_usb_devices
-                                            .iter()
-                                            .find(|d| kind.matches_usb_device(d))
-                                            .map(|d| d.id);
-                                        st.last_error = None;
-                                        st.status_message = format!(
-                                            "RSP RAM firmware ready (SN {sn}) - click Play to connect"
-                                        );
-                                        return;
-                                    }
-                                    log::warn!("[SDRplay] Pre-boot warning during pair: {err}");
-                                }
-                                Ok(None) => {}
-                            }
-                        }
-
-                        let mut st = shared.borrow_mut();
-                        st.last_error = None;
-                        st.status_message = format!("Paired {}", dev.display_label());
-                        st.selected_usb_id = Some(dev.id);
-                        if !st.paired_usb_devices.iter().any(|d| d.id == dev.id) {
-                            st.paired_usb_devices.push(dev);
-                        }
-                    }
-                    Err(err) => {
-                        log::warn!("[TekkSDR WebUSB] Pair error: {err}");
-                        if !err.contains("No device selected") && !err.contains("NotFoundError") {
-                            shared.borrow_mut().last_error = Some(err);
-                        }
-                    }
-                }
-            });
+            let filters = kind.usb_filters_json().to_string();
+            Self::pair_with_filters(shared, filters, Some(kind));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = kind;
         }
+    }
+
+    pub fn auto_detect_usb_device(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let shared = self.shared.clone();
+            let filters = webusb::all_filters_json();
+            Self::pair_with_filters(shared, filters, None);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn pair_with_filters(
+        shared: Rc<RefCell<SharedHardwareState>>,
+        filters: String,
+        requested_kind: Option<SourceKind>,
+    ) {
+        wasm_bindgen_futures::spawn_local(async move {
+            match webusb::io::request_device(&filters).await {
+                Ok(dev) => {
+                    let detected_kind =
+                        SourceKind::detect_from_usb(&dev).or(requested_kind);
+                    let is_sdrplay = SourceKind::SdrplayUsb.matches_usb_device(&dev);
+
+                    // Passive, read-only board probe (NEVER calls CMD_RESET or disconnects USB!)
+                    let rsp_info = if is_sdrplay {
+                        Some(
+                            webusb::sdrplay::driver::SdrplayUsb::probe_connected_board(&dev).await,
+                        )
+                    } else {
+                        None
+                    };
+
+                    let mut st = shared.borrow_mut();
+                    st.last_error = None;
+                    st.selected_usb_id = Some(dev.id);
+                    if let Some(existing) =
+                        st.paired_usb_devices.iter_mut().find(|d| d.id == dev.id)
+                    {
+                        *existing = dev.clone();
+                    } else {
+                        st.paired_usb_devices.push(dev.clone());
+                    }
+
+                    if let Some(k) = detected_kind {
+                        if requested_kind != Some(k) {
+                            st.pending_autodetect_kind = Some(k);
+                        }
+                    }
+
+                    if let Some(info) = rsp_info {
+                        let sn_part = if info.serial.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [SN {}]", info.serial)
+                        };
+                        st.status_message = format!(
+                            "Detected {}{} ({})",
+                            info.model.display_name(),
+                            sn_part,
+                            info.fw_state.badge()
+                        );
+                        st.record_sdrplay_detection(info);
+                    } else {
+                        st.status_message = format!("Paired {}", dev.display_label());
+                    }
+                }
+                Err(err) => {
+                    log::warn!("[TekkSDR WebUSB] Pair error: {err}");
+                    if !err.contains("No device selected") && !err.contains("NotFoundError") {
+                        shared.borrow_mut().last_error = Some(err);
+                    }
+                }
+            }
+        });
     }
 
     pub fn disconnect_usb_device(&self, kind: SourceKind) {
@@ -705,6 +822,14 @@ impl HardwareController {
                     .find(|d| kind.matches_usb_device(d))
                     .or_else(|| st.paired_usb_devices.first())
                     .map(|d| d.id);
+                if kind == SourceKind::SdrplayUsb
+                    && !st
+                        .paired_usb_devices
+                        .iter()
+                        .any(|d| SourceKind::SdrplayUsb.matches_usb_device(d))
+                {
+                    st.detected_sdrplay = None;
+                }
             }
             st.last_error = None;
             st.status_message = "Disconnected USB device".to_string();
@@ -1515,16 +1640,37 @@ mod wasm_runners {
             }
 
             SourceKind::SdrplayUsb => {
+                let mut settings = settings;
                 let (mut dev, rebound_dev) = webusb::sdrplay::driver::SdrplayUsb::open(
                     &dev_info,
                     settings.sdrplay_prefer_isoc,
                 )
                 .await?;
-                if let Some(new_dev) = rebound_dev {
+                let live_model = webusb::sdrplay::SdrplayModel::from_vid_pid_serial(
+                    dev.vid,
+                    dev.pid,
+                    &dev.serial,
+                );
+                settings.sanitize_for_sdrplay_model(live_model);
+                {
                     let mut st = shared.borrow_mut();
-                    st.paired_usb_devices.retain(|d| d.id != dev_id && d.id != new_dev.id);
-                    st.selected_usb_id = Some(new_dev.id);
-                    st.paired_usb_devices.push(new_dev);
+                    if let Some(new_dev) = rebound_dev {
+                        st.paired_usb_devices
+                            .retain(|d| d.id != dev_id && d.id != new_dev.id);
+                        st.selected_usb_id = Some(new_dev.id);
+                        st.paired_usb_devices.push(new_dev);
+                    }
+                    st.detected_sdrplay = Some(webusb::sdrplay::SdrplayDetectedInfo {
+                        vid: dev.vid,
+                        pid: dev.pid,
+                        model: live_model,
+                        serial: dev.serial.clone(),
+                        fw_state: if dev.fw_ours {
+                            webusb::sdrplay::SdrplayFwState::Msi2500PpsRam
+                        } else {
+                            webusb::sdrplay::SdrplayFwState::NativeFw
+                        },
+                    });
                 }
                 let active_dev_id = dev.dev_id;
 

@@ -27,14 +27,22 @@ pub struct UsbDeviceInfo {
 
 impl UsbDeviceInfo {
     pub fn display_label(&self) -> String {
-        let base_name = if self.product_name.is_empty() || self.product_name == "USB SDR Device" {
-            if sdrplay::matches_vid_pid(self.vendor_id, self.product_id) {
-                sdrplay::variant_name(self.vendor_id, self.product_id)
+        let sdrplay_known = sdrplay::matches_vid_pid(self.vendor_id, self.product_id);
+        let base_name: String = if sdrplay_known {
+            let model_str = sdrplay::variant_name_with_serial(
+                self.vendor_id,
+                self.product_id,
+                &self.serial_number,
+            );
+            if self.product_name.contains("MSI2500") {
+                format!("{model_str} (RAM FW)")
             } else {
-                "USB SDR Device"
+                model_str.to_string()
             }
+        } else if self.product_name.is_empty() || self.product_name == "USB SDR Device" {
+            "USB SDR Device".to_string()
         } else {
-            self.product_name.as_str()
+            self.product_name.clone()
         };
 
         if self.serial_number.is_empty() {
@@ -49,6 +57,32 @@ impl UsbDeviceInfo {
             )
         }
     }
+}
+
+/// Builds a combined WebUSB `filters` JSON array covering every supported USB SDR family
+/// so users can click `Auto` once to pair and auto-detect any connected USB receiver.
+pub fn all_filters_json() -> String {
+    let mut merged = Vec::<serde_json::Value>::new();
+    for raw in [
+        rtlsdr::FILTERS_JSON,
+        rx888::FILTERS_JSON,
+        sdrplay::FILTERS_JSON,
+        airspy::FILTERS_JSON,
+        airspyhf::FILTERS_JSON,
+        hackrf::FILTERS_JSON,
+        plutosdr::FILTERS_JSON,
+        bladerf::FILTERS_JSON,
+        limesdr::FILTERS_JSON,
+    ] {
+        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(raw) {
+            for item in arr {
+                if !merged.contains(&item) {
+                    merged.push(item);
+                }
+            }
+        }
+    }
+    serde_json::to_string(&merged).unwrap_or_else(|_| "[]".to_string())
 }
 
 #[derive(Debug, Clone, Deserialize)]

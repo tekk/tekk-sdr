@@ -1111,9 +1111,17 @@ fn show_webusb_controls(
     ui.horizontal(|ui| {
         if ui
             .add_enabled(!is_running && supported, egui::Button::new("Pair USB SDR"))
+            .on_hover_text("Pair a WebUSB SDR for the selected source")
             .clicked()
         {
             hardware.pair_usb_device(cfg.kind);
+        }
+        if ui
+            .add_enabled(!is_running && supported, egui::Button::new("Auto"))
+            .on_hover_text("Auto-detect any connected USB SDR and apply its hardware presets")
+            .clicked()
+        {
+            hardware.auto_detect_usb_device();
         }
         let refresh_resp =
             icons::refresh_button(ui, egui::vec2(24.0, 20.0), !is_running && supported)
@@ -1135,33 +1143,52 @@ fn show_webusb_controls(
     });
 
     {
-        let mut st = hardware.shared.borrow_mut();
-        let matching: Vec<_> = st
-            .paired_usb_devices
-            .iter()
-            .filter(|d| cfg.kind.matches_usb_device(d))
-            .cloned()
-            .collect();
-        if !matching.is_empty() {
-            let current_label = st
-                .selected_usb_id
-                .and_then(|id| matching.iter().find(|d| d.id == id))
-                .map(|d| d.display_label())
-                .unwrap_or_else(|| matching[0].display_label());
-            ui.add_enabled_ui(!is_running, |ui| {
-                egui::ComboBox::from_id_salt("paired_usb_select")
-                    .width(ui.available_width())
-                    .selected_text(current_label)
-                    .show_ui(ui, |ui| {
-                        for d in &matching {
-                            ui.selectable_value(
-                                &mut st.selected_usb_id,
-                                Some(d.id),
-                                d.display_label(),
-                            );
-                        }
-                    });
-            });
+        let mut switched_rsp_dev = None;
+        {
+            let mut st = hardware.shared.borrow_mut();
+            let matching: Vec<_> = st
+                .paired_usb_devices
+                .iter()
+                .filter(|d| cfg.kind.matches_usb_device(d))
+                .cloned()
+                .collect();
+            if !matching.is_empty() {
+                let current_label = st
+                    .selected_usb_id
+                    .and_then(|id| matching.iter().find(|d| d.id == id))
+                    .map(|d| d.display_label())
+                    .unwrap_or_else(|| matching[0].display_label());
+                ui.add_enabled_ui(!is_running, |ui| {
+                    egui::ComboBox::from_id_salt("paired_usb_select")
+                        .width(ui.available_width())
+                        .selected_text(current_label)
+                        .show_ui(ui, |ui| {
+                            for d in &matching {
+                                if ui
+                                    .selectable_value(
+                                        &mut st.selected_usb_id,
+                                        Some(d.id),
+                                        d.display_label(),
+                                    )
+                                    .changed()
+                                    && cfg.kind == SourceKind::SdrplayUsb
+                                {
+                                    switched_rsp_dev = Some(d.clone());
+                                }
+                            }
+                        });
+                });
+            }
+        }
+        if let Some(d) = switched_rsp_dev {
+            let info = sdrplay::SdrplayDetectedInfo::from_usb_basic(
+                d.vendor_id,
+                d.product_id,
+                &d.serial_number,
+                &d.product_name,
+            );
+            cfg.apply_sdrplay_model_preset(info.model);
+            hardware.shared.borrow_mut().record_sdrplay_detection(info);
         }
     }
 
@@ -1335,29 +1362,118 @@ fn show_webusb_controls(
             );
         }
         SourceKind::SdrplayUsb => {
+            let detected_rsp: Option<sdrplay::SdrplayDetectedInfo> = {
+                let st = hardware.shared.borrow();
+                let selected_dev = st
+                    .selected_usb_id
+                    .and_then(|id| {
+                        st.paired_usb_devices
+                            .iter()
+                            .find(|d| d.id == id && SourceKind::SdrplayUsb.matches_usb_device(d))
+                    })
+                    .or_else(|| {
+                        st.paired_usb_devices
+                            .iter()
+                            .find(|d| SourceKind::SdrplayUsb.matches_usb_device(d))
+                    });
+                match (&st.detected_sdrplay, selected_dev) {
+                    (Some(det), Some(dev))
+                        if det.vid == dev.vendor_id && det.pid == dev.product_id =>
+                    {
+                        Some(det.clone())
+                    }
+                    (_, Some(dev)) => Some(sdrplay::SdrplayDetectedInfo::from_usb_basic(
+                        dev.vendor_id,
+                        dev.product_id,
+                        &dev.serial_number,
+                        &dev.product_name,
+                    )),
+                    (Some(det), None) if is_running => Some(det.clone()),
+                    _ => None,
+                }
+            };
+
+            if let Some(ref info) = detected_rsp {
+                cfg.sanitize_for_sdrplay_model(info.model);
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(15, 22, 27))
+                    .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(2))
+                    .inner_margin(egui::Margin::symmetric(6, 4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Detected:")
+                                    .small()
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            ui.label(
+                                RichText::new(info.model.display_name())
+                                    .small()
+                                    .strong()
+                                    .color(theme::PLAY_GREEN),
+                            );
+                            if !info.serial.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("[{}]", info.serial))
+                                        .small()
+                                        .monospace()
+                                        .color(theme::ACCENT_CYAN),
+                                );
+                            }
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "{:04x}:{:04x} - {}",
+                                info.vid,
+                                info.pid,
+                                info.fw_state.badge()
+                            ))
+                            .small()
+                            .color(theme::TEXT_MUTED),
+                        );
+                    });
+                ui.add_space(3.0);
+            } else {
+                ui.label(
+                    RichText::new(
+                        "Click 'Pair USB SDR' or 'Auto' to auto-detect RSP1 / clone / RSP1A / 1B / 2 / duo / dx.",
+                    )
+                    .small()
+                    .color(theme::TEXT_MUTED),
+                );
+            }
+
+            let active_model = detected_rsp.as_ref().map(|d| d.model);
+            let ants: &[(u8, &str)] = active_model
+                .map(|m| m.antennas())
+                .unwrap_or(&[(0, "Antenna A"), (1, "Antenna B"), (2, "Hi-Z (<30 MHz)")]);
+
             ui.horizontal(|ui| {
                 ui.label("Antenna");
-                let ant_lbl = match cfg.sdrplay_antenna_port {
-                    1 => "Antenna B",
-                    2 => "Hi-Z (<30 MHz)",
-                    _ => "Antenna A",
-                };
-                egui::ComboBox::from_id_salt("sdrplay_ant_combo")
-                    .selected_text(ant_lbl)
-                    .show_ui(ui, |ui| {
-                        for (code, lbl) in [
-                            (0u8, "Antenna A"),
-                            (1u8, "Antenna B"),
-                            (2u8, "Hi-Z (<30 MHz)"),
-                        ] {
-                            if ui
-                                .selectable_value(&mut cfg.sdrplay_antenna_port, code, lbl)
-                                .changed()
-                            {
-                                actions.source_gain_changed = true;
+                if ants.len() <= 1 {
+                    let only_lbl = ants.first().map(|(_, l)| *l).unwrap_or("SMA (50 ohm)");
+                    ui.label(RichText::new(only_lbl).color(theme::TEXT_PRIMARY));
+                } else {
+                    let ant_lbl = ants
+                        .iter()
+                        .find(|(code, _)| *code == cfg.sdrplay_antenna_port)
+                        .map(|(_, l)| *l)
+                        .unwrap_or(ants[0].1);
+                    egui::ComboBox::from_id_salt("sdrplay_ant_combo")
+                        .selected_text(ant_lbl)
+                        .show_ui(ui, |ui| {
+                            for &(code, lbl) in ants {
+                                if ui
+                                    .selectable_value(&mut cfg.sdrplay_antenna_port, code, lbl)
+                                    .changed()
+                                {
+                                    actions.source_gain_changed = true;
+                                }
                             }
-                        }
-                    });
+                        });
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("RF / IF Gain");
@@ -1368,17 +1484,26 @@ fn show_webusb_controls(
                     actions.source_gain_changed = true;
                 }
             });
+            let lna_lbl = active_model.map(|m| m.lna_label()).unwrap_or("LNA");
+            let show_notch = active_model.map(|m| m.has_notch()).unwrap_or(true);
+            let notch_lbl = active_model
+                .map(|m| m.notch_label())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("FM/DAB Notch");
+            let show_bias = active_model.map(|m| m.has_bias_tee()).unwrap_or(true);
+
             ui.horizontal_wrapped(|ui| {
-                if ui.checkbox(&mut cfg.sdrplay_lna_enable, "LNA").changed() {
+                if ui.checkbox(&mut cfg.sdrplay_lna_enable, lna_lbl).changed() {
                     actions.source_gain_changed = true;
                 }
-                if ui
-                    .checkbox(&mut cfg.sdrplay_fm_dab_notch, "FM/DAB Notch")
-                    .changed()
+                if show_notch
+                    && ui
+                        .checkbox(&mut cfg.sdrplay_fm_dab_notch, notch_lbl)
+                        .changed()
                 {
                     actions.source_gain_changed = true;
                 }
-                if ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
+                if show_bias && ui.checkbox(&mut cfg.bias_tee, "Bias-T").changed() {
                     actions.source_gain_changed = true;
                 }
             });
