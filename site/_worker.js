@@ -7,7 +7,7 @@
 //     * Aviation: OpenStreetMap ICAO aerodromes + OurAirports verified airport-frequencies.csv
 //   - /api/repeaters & /demo/api/repeaters: Backward-compatible nearby repeater endpoint
 
-const USER_AGENT = "TekkSDR/0.2 (+https://sdr.om7tek.com)";
+const USER_AGENT = "TekkSDR/0.2.0 (+https://sdr.om7tek.com)";
 const HEARHAM_URL = "https://hearham.com/api/repeaters/v1";
 const SZR_REPEATERS_URL = "https://hamradio.sk/prevadzka/om-prevadzace/";
 const OURAIRPORTS_FREQ_URL = "https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv";
@@ -459,6 +459,10 @@ async function fetchVerifiedAirports(lat, lon, ctx) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+
+    if (url.pathname === "/api/client-log" || url.pathname === "/demo/api/client-log") {
+      return new Response(null, { status: 204 });
+    }
 
     if (url.pathname === "/api/rf-context" || url.pathname === "/demo/api/rf-context") {
       const cf = request.cf || {};

@@ -307,7 +307,10 @@ pub fn build_diagnostic_report(
     let (entries, total_seq, warns, errs) = snapshot_entries();
     let needle = filter_text.trim().to_ascii_lowercase();
     let mut out = String::with_capacity(4096 + entries.len() * 88);
-    out.push_str("=== TekkSDR Diagnostic Log Report ===\n");
+    out.push_str(&format!(
+        "=== TekkSDR Diagnostic Log Report (v{}) ===\n",
+        env!("CARGO_PKG_VERSION")
+    ));
     if !env_summary.is_empty() {
         out.push_str("Environment: ");
         out.push_str(env_summary);
@@ -393,7 +396,10 @@ pub fn init_logger() {
         record_entry(
             DebugLevel::Info,
             "App",
-            "TekkSDR structured debug logger ready",
+            format!(
+                "TekkSDR v{} structured debug logger ready",
+                env!("CARGO_PKG_VERSION")
+            ),
         );
     });
 }
