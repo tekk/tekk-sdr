@@ -104,7 +104,7 @@
     </div>
 
     <script type="module">
-        import init, { WebHandle } from "./pkg/tekksdr.js?v=64f7b5c1a0e7";
+        import init, { WebHandle } from "./pkg/tekksdr.js?v=75c0d6cd6d13";
 
         const overlay = document.getElementById("loading_overlay");
         const statusEl = document.getElementById("loading_status");
@@ -137,6 +137,36 @@
                 await handle.start(canvas);
 
                 window.__tekksdr = handle;
+                try {
+                    const qp = new URLSearchParams(window.location.search);
+                    const qSrc = qp.get("source");
+                    const qWs = qp.get("ws");
+                    const qFreq = Number(qp.get("freq"));
+                    if (qSrc && typeof handle.select_source === "function") {
+                        handle.select_source(qSrc);
+                    }
+                    if (qWs && typeof handle.set_ws_url === "function") {
+                        handle.set_ws_url(qWs);
+                    }
+                    if (Number.isFinite(qFreq) && qFreq >= 10000 && typeof handle.tune_vfo === "function") {
+                        handle.tune_vfo(qFreq);
+                    }
+                    if (qp.get("ism_detached") === "0" && typeof handle.set_ism_detached === "function") {
+                        handle.set_ism_detached(false);
+                    }
+                    if (qp.get("dbg_detached") === "0" && typeof handle.set_debug_log_detached === "function") {
+                        handle.set_debug_log_detached(false);
+                    }
+                    if (qp.get("ism") === "1" && typeof handle.start_ism_decode === "function") {
+                        handle.start_ism_decode();
+                    }
+                    if (qp.get("ism_test") === "1" && typeof handle.inject_ism_test_burst === "function") {
+                        setTimeout(() => handle.inject_ism_test_burst(), 350);
+                    }
+                    if (qp.get("autostart") === "1" && typeof handle.start_stream === "function") {
+                        setTimeout(() => handle.start_stream(), 180);
+                    }
+                } catch (_) {}
                 if (typeof handle.renderer_backend === "function" && handle.renderer_backend() === "canvas2d") {
                     console.info("[TekkSDR] Running on Canvas 2D software renderer fallback (WebGL disabled/unavailable in this browser).");
                 }

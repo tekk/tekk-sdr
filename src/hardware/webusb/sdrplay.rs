@@ -24,6 +24,11 @@ use num_complex::Complex32;
 #[cfg(any(test, target_arch = "wasm32"))]
 use super::sdrplay_fw::MSI2500PPS_FW;
 
+/// Sentinel prefix returned when cold-booted MSi2500 Mask-ROM hardware has finished
+/// booting `MSI2500-PPS` RAM firmware with its factory EEPROM serial, and only needs
+/// a fresh user-gesture click (`Play`) if the browser has never authorized that serial before.
+pub const RSP_RAM_BOOTED_PREFIX: &str = "RSP_RAM_BOOTED:";
+
 pub const FILTERS_JSON: &str = r#"[
     {"vendorId": 7671, "productId": 9472},
     {"vendorId": 7671, "productId": 12288},
@@ -901,7 +906,7 @@ pub mod driver {
     use super::{
         build_expander_words, compute_adc_pll_regs, compute_msi001_tune_plan,
         patch_msi2500pps_firmware, pll_divider_candidates, variant_name, MiriBand, MiriHwFlavour,
-        MiriPacketFormat, FILTERS_JSON, MIRISDR_FW_BLOCK, MSI2500PPS_FW,
+        MiriPacketFormat, FILTERS_JSON, MIRISDR_FW_BLOCK, MSI2500PPS_FW, RSP_RAM_BOOTED_PREFIX,
     };
     use crate::hardware::webusb::{io, UsbDeviceInfo};
 
@@ -1068,6 +1073,59 @@ pub mod driver {
 
             s.adc_init().await?;
             Ok((s, rebound_dev))
+        }
+
+        pub async fn preboot_mask_rom_on_pair(
+            dev_info: &UsbDeviceInfo,
+        ) -> Result<Option<UsbDeviceInfo>, String> {
+            let vid = dev_info.vendor_id;
+            let pid = dev_info.product_id;
+            if vid != 0x1df7 || !dev_info.serial_number.is_empty() {
+                return Ok(None);
+            }
+            let flavour = MiriHwFlavour::from_vid_pid(vid, pid);
+            let _ = io::open_and_claim(dev_info.id, 1, 0, 0).await?;
+            let probe = Self {
+                dev_id: dev_info.id,
+                vid,
+                pid,
+                serial: String::new(),
+                model_name: variant_name(vid, pid),
+                flavour,
+                fw_ours: false,
+                prefer_isoc: false,
+                use_isoc: false,
+                active_alt: 3,
+                bulk_in_ep: 1,
+                isoc_in_ep: 1,
+                isoc_packet_size: 3072,
+                format: MiriPacketFormat::Fmt252S16,
+                band: MiriBand::Vhf,
+                reg0_last: 0,
+                reg8: flavour.open_reg8(),
+                base_expander: 0,
+                amp_db: 0,
+                exp_initialized: [false, false],
+                exp_iodir: [0xffff, 0xffff],
+                sample_rate_hz: 2_000_000,
+            };
+            let fw_hdr = probe
+                .read_xdata(MIRISDR_FW_BLOCK as u16, 16)
+                .await
+                .unwrap_or_default();
+            if (fw_hdr.len() >= 12 && &fw_hdr[0..4] == b"BVDB") || !probe.is_running_from_rom().await {
+                io::close(dev_info.id).await;
+                return Ok(None);
+            }
+            log::info!(
+                "[SDRplay] Pre-booting MSI2500-PPS RAM firmware during Pair USB SDR on {} ({:04x}:{:04x})...",
+                probe.model_name,
+                vid,
+                pid
+            );
+            let booted = probe.upload_and_boot_ram_firmware().await?;
+            io::close(booted.id).await;
+            Ok(Some(booted))
         }
 
         async fn read_xdata(&self, addr: u16, len: usize) -> Result<Vec<u8>, String> {
@@ -1240,10 +1298,10 @@ pub mod driver {
             let _ = io::vendor_out(self.dev_id, CMD_RESET, 1, 0, &[]).await;
             io::evict(self.dev_id).await;
 
-            // Wait up to ~2.4 s for USB High-Speed re-enumeration; if Chrome already knows this
-            // serial from an earlier session, getDevices() returns it with zero prompts.
+            // Wait up to ~4.5 s for USB High-Speed re-enumeration + Linux udev ACL grant;
+            // if Chrome already knows this serial from an earlier session, getDevices() returns it with zero prompts.
             let mut found_dev: Option<UsbDeviceInfo> = None;
-            for _ in 0..15 {
+            for _ in 0..28 {
                 sleep_ms(160).await;
                 if let Ok(list) = io::list_paired().await {
                     if let Some(d) = list.into_iter().find(|d| {
@@ -1271,9 +1329,10 @@ pub mod driver {
                         ee_serial
                     );
                     io::request_device(FILTERS_JSON).await.map_err(|e| {
-                        format!(
-                            "RSP firmware loaded into RAM (SN {ee_serial}) - click Play once to connect ({e})"
-                        )
+                        log::info!(
+                            "[SDRplay] RAM firmware booted (SN '{ee_serial}'); fresh user gesture needed for first-time WebUSB authorization ({e})"
+                        );
+                        format!("{RSP_RAM_BOOTED_PREFIX}{ee_serial}")
                     })?
                 }
             };

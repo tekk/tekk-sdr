@@ -606,6 +606,53 @@ impl HardwareController {
             wasm_bindgen_futures::spawn_local(async move {
                 match webusb::io::request_device(filters).await {
                     Ok(dev) => {
+                        let mask_rom_id = dev.id;
+                        if kind == SourceKind::SdrplayUsb && dev.serial_number.is_empty() {
+                            {
+                                let mut st = shared.borrow_mut();
+                                st.last_error = None;
+                                st.status_message =
+                                    "Booting SDRplay RAM firmware...".to_string();
+                            }
+                            match webusb::sdrplay::driver::SdrplayUsb::preboot_mask_rom_on_pair(&dev)
+                                .await
+                            {
+                                Ok(Some(booted)) => {
+                                    let mut st = shared.borrow_mut();
+                                    st.paired_usb_devices
+                                        .retain(|d| d.id != mask_rom_id && d.id != booted.id);
+                                    st.last_error = None;
+                                    st.status_message =
+                                        format!("Paired {}", booted.display_label());
+                                    st.selected_usb_id = Some(booted.id);
+                                    st.paired_usb_devices.push(booted);
+                                    return;
+                                }
+                                Err(err) => {
+                                    if let Some(sn) =
+                                        err.strip_prefix(webusb::sdrplay::RSP_RAM_BOOTED_PREFIX)
+                                    {
+                                        let refreshed =
+                                            webusb::io::list_paired().await.unwrap_or_default();
+                                        let mut st = shared.borrow_mut();
+                                        st.paired_usb_devices = refreshed;
+                                        st.selected_usb_id = st
+                                            .paired_usb_devices
+                                            .iter()
+                                            .find(|d| kind.matches_usb_device(d))
+                                            .map(|d| d.id);
+                                        st.last_error = None;
+                                        st.status_message = format!(
+                                            "RSP RAM firmware ready (SN {sn}) - click Play to connect"
+                                        );
+                                        return;
+                                    }
+                                    log::warn!("[SDRplay] Pre-boot warning during pair: {err}");
+                                }
+                                Ok(None) => {}
+                            }
+                        }
+
                         let mut st = shared.borrow_mut();
                         st.last_error = None;
                         st.status_message = format!("Paired {}", dev.display_label());
@@ -753,14 +800,40 @@ impl HardwareController {
                     .await
                 };
 
+                let refreshed_after = if matches!(
+                    &res,
+                    Err(e) if e.starts_with(webusb::sdrplay::RSP_RAM_BOOTED_PREFIX)
+                ) {
+                    Some(webusb::io::list_paired().await.unwrap_or_default())
+                } else {
+                    None
+                };
+
                 let mut st = shared.borrow_mut();
                 st.running = false;
                 st.connecting = false;
                 st.active_transport_label = "Idle".to_string();
                 if let Err(err) = res {
-                    log::error!("[TekkSDR] Stream ended with error: {err}");
-                    st.status_message = "Error".to_string();
-                    st.last_error = Some(err);
+                    if let Some(sn) = err.strip_prefix(webusb::sdrplay::RSP_RAM_BOOTED_PREFIX) {
+                        if let Some(list) = refreshed_after {
+                            st.paired_usb_devices = list;
+                            st.selected_usb_id = st
+                                .paired_usb_devices
+                                .iter()
+                                .find(|d| SourceKind::SdrplayUsb.matches_usb_device(d))
+                                .map(|d| d.id);
+                        }
+                        log::info!(
+                            "[SDRplay] RSP RAM firmware ready (SN {sn}) - click Play to connect"
+                        );
+                        st.last_error = None;
+                        st.status_message =
+                            format!("RSP RAM firmware ready (SN {sn}) - click Play to connect");
+                    } else {
+                        log::error!("[TekkSDR] Stream ended with error: {err}");
+                        st.status_message = "Error".to_string();
+                        st.last_error = Some(err);
+                    }
                 } else {
                     log::info!("[TekkSDR] Stream stopped cleanly.");
                     st.status_message = "Stopped".to_string();

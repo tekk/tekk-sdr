@@ -7,11 +7,11 @@ const tabs = [...document.querySelectorAll(".frame-tab")];
 const statusText = document.getElementById("frame-status-text");
 
 const CAPTIONS = {
-  hero: "98.200 MHz · RTL-SDR Blog v3 · 2.40 MS/s LIVE",
-  webusb: "0bda:2838 WebUSB Bulk · 60 fps FFT & Waterfall",
-  demod: "98.700 MHz WFM Stereo · 50 us De-emphasis",
-  geo: "Area: Banska Bystrica, SK · 6 Local RF Groups",
-  sat: "403.000 MHz NFM · Radiosondes & Satellites",
+  hero: "90.100 MHz · RTL-SDR Blog v3 · 2.40 MS/s LIVE",
+  webusb: "2.40 MS/s Live IQ · Source & Structured Debug Log",
+  demod: "WFM Stereo PLL · IEC 62106 57 kHz RDS LIVE",
+  geo: "Area: Banska Bystrica, SK · Verified Local RF",
+  ism: "433.920 MHz · rtl_433 Pure-Rust ISM Decode LIVE",
 };
 
 let current = "hero";
