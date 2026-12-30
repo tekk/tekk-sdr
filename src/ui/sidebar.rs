@@ -993,9 +993,10 @@ pub fn show_sidebar(
                             {
                                 actions.start_recording = true;
                             }
-                        } else if icons::icon_text_button(
+                        } else if icons::icon_text_button_colored(
                             ui,
                             IconGlyph::StopSquare,
+                            Some(theme::STOP_RED),
                             "Stop & Download WAV",
                             false,
                             true,

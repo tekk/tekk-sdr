@@ -178,15 +178,29 @@ pub fn show_ism_sidebar_section(
     // Row 1: Play / Stop button + status badge + packet count + Detach / Dock toggle
     ui.horizontal(|ui| {
         if !ism.running {
-            if icons::icon_text_button(ui, IconGlyph::PlayTriangle, "Play", false, true)
-                .on_hover_text("Start pure-Rust rtl_433 OOK/FSK ISM decoder")
-                .clicked()
+            if icons::icon_text_button_colored(
+                ui,
+                IconGlyph::PlayTriangle,
+                Some(theme::PLAY_GREEN),
+                "Play",
+                false,
+                true,
+            )
+            .on_hover_text("Start pure-Rust rtl_433 OOK/FSK ISM decoder")
+            .clicked()
             {
                 actions.toggle_ism_decode = true;
             }
-        } else if icons::icon_text_button(ui, IconGlyph::StopSquare, "Stop", false, true)
-            .on_hover_text("Stop rtl_433 ISM decoder")
-            .clicked()
+        } else if icons::icon_text_button_colored(
+            ui,
+            IconGlyph::StopSquare,
+            Some(theme::STOP_RED),
+            "Stop",
+            false,
+            true,
+        )
+        .on_hover_text("Stop rtl_433 ISM decoder")
+        .clicked()
         {
             actions.toggle_ism_decode = true;
         }
@@ -235,7 +249,7 @@ pub fn show_ism_sidebar_section(
 
     if ism.running && !sdr_running {
         ui.label(
-            RichText::new("Start main SDR stream (top ▶) for live RF, or click Test IQ.")
+            RichText::new("Start main SDR stream (top Play) for live RF, or click Test IQ.")
                 .small()
                 .color(theme::WARN_AMBER),
         );
@@ -408,13 +422,27 @@ pub fn show_detached_ism_terminal_window(
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if !ism.running {
-                    if icons::icon_text_button(ui, IconGlyph::PlayTriangle, "Play", false, true)
-                        .clicked()
+                    if icons::icon_text_button_colored(
+                        ui,
+                        IconGlyph::PlayTriangle,
+                        Some(theme::PLAY_GREEN),
+                        "Play",
+                        false,
+                        true,
+                    )
+                    .clicked()
                     {
                         actions.toggle_ism_decode = true;
                     }
-                } else if icons::icon_text_button(ui, IconGlyph::StopSquare, "Stop", false, true)
-                    .clicked()
+                } else if icons::icon_text_button_colored(
+                    ui,
+                    IconGlyph::StopSquare,
+                    Some(theme::STOP_RED),
+                    "Stop",
+                    false,
+                    true,
+                )
+                .clicked()
                 {
                     actions.toggle_ism_decode = true;
                 }

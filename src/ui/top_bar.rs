@@ -76,21 +76,17 @@ pub fn show_top_bar(
                     *sidebar_open = !*sidebar_open;
                 }
 
-                let (play_glyph, play_color) = if is_connecting {
-                    ("…", theme::WARN_AMBER)
-                } else if is_running {
-                    ("⏹", theme::STOP_RED)
-                } else {
-                    ("▶", theme::PLAY_GREEN)
-                };
-                let play_btn = egui::Button::new(
-                    egui::RichText::new(play_glyph)
-                        .size(16.0)
-                        .strong()
-                        .color(play_color),
+                if icons::play_stop_button(
+                    ui,
+                    is_running,
+                    is_connecting,
+                    egui::vec2(32.0, btn_h),
+                    theme::PLAY_GREEN,
+                    theme::STOP_RED,
+                    theme::WARN_AMBER,
                 )
-                .min_size(egui::vec2(32.0, btn_h));
-                if ui.add(play_btn).clicked() {
+                .clicked()
+                {
                     actions.toggle_play = true;
                 }
 
@@ -194,22 +190,26 @@ pub fn show_top_bar(
             *sidebar_open = !*sidebar_open;
         }
 
-        // 2. SDR++ Play / Stop Button
-        let (play_glyph, play_color, tip) = if is_connecting {
-            ("…", theme::WARN_AMBER, "Connecting (click to cancel)")
+        // 2. SDR++ Play / Stop Button (pure flat green vector triangle / red vector square)
+        let tip = if is_connecting {
+            "Connecting (click to cancel)"
         } else if is_running {
-            ("⏹", theme::STOP_RED, "Stop SDR Stream (Space)")
+            "Stop SDR Stream (Space)"
         } else {
-            ("▶", theme::PLAY_GREEN, "Start SDR Stream (Space)")
+            "Start SDR Stream (Space)"
         };
-        let play_btn = egui::Button::new(
-            egui::RichText::new(play_glyph)
-                .size(if is_mobile { 16.0 } else { 18.0 })
-                .strong()
-                .color(play_color),
+        if icons::play_stop_button(
+            ui,
+            is_running,
+            is_connecting,
+            egui::vec2(if is_mobile { 32.0 } else { 36.0 }, btn_h),
+            theme::PLAY_GREEN,
+            theme::STOP_RED,
+            theme::WARN_AMBER,
         )
-        .min_size(egui::vec2(if is_mobile { 32.0 } else { 36.0 }, btn_h));
-        if ui.add(play_btn).on_hover_text(tip).clicked() {
+        .on_hover_text(tip)
+        .clicked()
+        {
             actions.toggle_play = true;
         }
 

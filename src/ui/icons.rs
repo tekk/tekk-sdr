@@ -116,17 +116,17 @@ pub fn paint_glyph(painter: &Painter, rect: Rect, glyph: IconGlyph, fg: Color32)
         }
 
         IconGlyph::StopSquare => {
-            let half = if compact { 2.9 } else { 3.3 };
+            let half = if compact { 3.0 } else { 3.5 };
             let sq = Rect::from_center_size(c, vec2(half * 2.0, half * 2.0));
-            painter.rect_filled(sq, CornerRadius::same(1), fg);
+            painter.rect_filled(sq, CornerRadius::ZERO, fg);
         }
 
         IconGlyph::PlayTriangle => {
-            let h = if compact { 3.2 } else { 3.7 };
+            let h = if compact { 3.4 } else { 4.0 };
             let pts = vec![
-                pos2(c.x - h * 0.72, c.y - h),
-                pos2(c.x + h * 0.95, c.y),
-                pos2(c.x - h * 0.72, c.y + h),
+                pos2(c.x - h * 0.65, c.y - h),
+                pos2(c.x + h * 1.05, c.y),
+                pos2(c.x - h * 0.65, c.y + h),
             ];
             painter.add(Shape::convex_polygon(pts, fg, Stroke::NONE));
         }
@@ -266,10 +266,57 @@ pub fn cross_button(ui: &mut Ui, min_size: Vec2, enabled: bool) -> Response {
     icon_button(ui, IconGlyph::Cross, min_size, enabled)
 }
 
-/// Renders a monochrome icon + text label button matching `egui::Button` framing and padding.
-pub fn icon_text_button(
+/// Renders the top-bar Play / Stop transport button using pure flat vector shapes only:
+/// - Idle: solid green triangle (`play_color`), zero outline, zero shadow
+/// - Running: solid red square (`stop_color`), zero outline, zero shadow
+/// - Connecting: three flat amber dots (`connecting_color`), zero outline, zero shadow
+pub fn play_stop_button(
+    ui: &mut Ui,
+    is_running: bool,
+    is_connecting: bool,
+    min_size: Vec2,
+    play_color: Color32,
+    stop_color: Color32,
+    connecting_color: Color32,
+) -> Response {
+    let resp = ui.add(egui::Button::new("").min_size(min_size));
+    if ui.is_rect_visible(resp.rect) {
+        let painter = ui.painter();
+        let c = resp.rect.center();
+        let large = min_size.y >= 32.0;
+        if is_connecting {
+            let r = if large { 1.8 } else { 1.5 };
+            let step = if large { 5.0 } else { 4.2 };
+            for dx in [-step, 0.0, step] {
+                painter.circle_filled(pos2(c.x + dx, c.y), r, connecting_color);
+            }
+        } else if is_running {
+            let half = if large { 6.0 } else { 5.0 };
+            let sq = Rect::from_center_size(c, vec2(half * 2.0, half * 2.0));
+            painter.rect_filled(sq, CornerRadius::ZERO, stop_color);
+        } else {
+            let (left_dx, right_dx, half_h) = if large {
+                (4.8, 7.0, 6.8)
+            } else {
+                (4.0, 5.8, 5.6)
+            };
+            let pts = vec![
+                pos2(c.x - left_dx, c.y - half_h),
+                pos2(c.x + right_dx, c.y),
+                pos2(c.x - left_dx, c.y + half_h),
+            ];
+            painter.add(Shape::convex_polygon(pts, play_color, Stroke::NONE));
+        }
+    }
+    resp
+}
+
+/// Renders an icon + text label button matching `egui::Button` framing and padding,
+/// with an optional explicit fill color for the vector icon (e.g. green Play / red Stop).
+pub fn icon_text_button_colored(
     ui: &mut Ui,
     glyph: IconGlyph,
+    icon_color: Option<Color32>,
     label: &str,
     small: bool,
     enabled: bool,
@@ -320,9 +367,10 @@ pub fn icon_text_button(
                 StrokeKind::Inside,
             );
             let fg = visuals.fg_stroke.color;
+            let glyph_col = icon_color.unwrap_or(fg);
             let icon_rect =
                 Rect::from_min_size(pos2(rect.left() + pad.x, rect.top()), vec2(icon_w, rect.height()));
-            paint_glyph(ui.painter(), icon_rect, glyph, fg);
+            paint_glyph(ui.painter(), icon_rect, glyph, glyph_col);
 
             let text_pos = pos2(
                 icon_rect.right() + gap,
@@ -335,6 +383,17 @@ pub fn icon_text_button(
         resp
     })
     .inner
+}
+
+/// Renders a monochrome icon + text label button matching `egui::Button` framing and padding.
+pub fn icon_text_button(
+    ui: &mut Ui,
+    glyph: IconGlyph,
+    label: &str,
+    small: bool,
+    enabled: bool,
+) -> Response {
+    icon_text_button_colored(ui, glyph, None, label, small, enabled)
 }
 
 fn arc_points(center: Pos2, radius: f32, start_rad: f32, end_rad: f32, steps: usize) -> Vec<Pos2> {
@@ -362,6 +421,24 @@ mod tests {
                 let _ = refresh_button(ui, vec2(24.0, 20.0), true);
                 let _ = refresh_button(ui, vec2(22.0, 18.0), false);
                 let _ = cross_button(ui, vec2(24.0, 20.0), true);
+                let _ = play_stop_button(
+                    ui,
+                    false,
+                    false,
+                    vec2(36.0, 34.0),
+                    Color32::GREEN,
+                    Color32::RED,
+                    Color32::YELLOW,
+                );
+                let _ = play_stop_button(
+                    ui,
+                    true,
+                    false,
+                    vec2(36.0, 34.0),
+                    Color32::GREEN,
+                    Color32::RED,
+                    Color32::YELLOW,
+                );
                 let _ = icon_button(ui, IconGlyph::Keyboard, vec2(26.0, 30.0), true);
                 let _ = icon_button(ui, IconGlyph::Fullscreen, vec2(26.0, 30.0), true);
                 let _ = icon_text_button(ui, IconGlyph::RecordCircle, "Record", false, true);
