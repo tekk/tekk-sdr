@@ -75,7 +75,12 @@ impl WebHandle {
             .start(
                 canvas.clone(),
                 web_options,
-                Box::new(|cc| Ok(Box::new(TekkSdrApp::new(cc)))),
+                Box::new(|cc| {
+                    cc.egui_ctx.add_glyph_rasterizer(
+                        crate::canvas_glyphs::browser_glyph_rasterizer(),
+                    );
+                    Ok(Box::new(TekkSdrApp::new(cc)))
+                }),
             )
             .await
         {

@@ -445,29 +445,153 @@ async def handle_ws_tcp(request: web.Request) -> web.WebSocketResponse:
 
 
 _RF_CACHE: dict = {}
+_AIRPORTS_INDEX: list[dict] | None = None
 
 ISO2_TO_ITU = {
-    "SK": "SVK", "CZ": "CZE", "AT": "AUT", "HU": "HNG", "PL": "POL", "UA": "UKR",
-    "DE": "D", "CH": "SUI", "FR": "F", "GB": "G", "IE": "IRL", "IT": "I",
-    "ES": "E", "PT": "POR", "NL": "HOL", "BE": "BEL", "LU": "LUX", "DK": "DNK",
-    "SE": "S", "NO": "NOR", "FI": "FIN", "SI": "SVN", "HR": "HRV", "RS": "SRB",
-    "RO": "ROU", "BG": "BUL", "GR": "GRC", "TR": "TUR", "US": "USA", "CA": "CAN",
-    "MX": "MEX", "BR": "B", "AU": "AUS", "NZ": "NZL",
+    "AW": "ABW", "AF": "AFG", "AI": "AIA", "AL": "ALB", "DZ": "ALG", "AD": "AND", "AR": "ARG",
+    "AM": "ARM", "SA": "ARS", "AG": "ATG", "AU": "AUS", "AT": "AUT", "AZ": "AZE", "BR": "B",
+    "BS": "BAH", "BE": "BEL", "BM": "BER", "BQ": "BES", "BD": "BGD", "BH": "BHR", "BA": "BIH",
+    "BL": "BLM", "BY": "BLR", "BZ": "BLZ", "BO": "BOL", "BB": "BRB", "BT": "BTN", "BG": "BUL",
+    "CA": "CAN", "CL": "CHL", "CN": "CHN", "CK": "CKH", "CO": "CLM", "LK": "CLN", "CR": "CTR",
+    "CU": "CUB", "CW": "CUW", "VA": "CVA", "KY": "CYM", "CY": "CYP", "CZ": "CZE", "DE": "D",
+    "DM": "DMA", "DK": "DNK", "DO": "DOM", "ES": "E", "EG": "EGY", "EC": "EQA", "EE": "EST",
+    "FR": "F", "FI": "FIN", "FJ": "FJI", "FK": "FLK", "FO": "FRO", "FM": "FSM", "GB": "G",
+    "GE": "GEO", "GI": "GIB", "GP": "GLP", "GR": "GRC", "GD": "GRD", "GL": "GRL", "GT": "GTM",
+    "GF": "GUF", "GU": "GUM", "GY": "GUY", "HK": "HKG", "HN": "HND", "HU": "HNG", "NL": "HOL",
+    "HR": "HRV", "HT": "HTI", "IT": "I", "IN": "IND", "IE": "IRL", "IR": "IRN", "IQ": "IRQ",
+    "IS": "ISL", "IL": "ISR", "JM": "JMC", "JO": "JOR", "KZ": "KAZ", "KG": "KGZ", "KI": "KIR",
+    "KN": "KNA", "KW": "KWT", "LA": "LAO", "LB": "LBN", "LY": "LBY", "LC": "LCA", "LI": "LIE",
+    "LT": "LTU", "LU": "LUX", "LV": "LVA", "MO": "MAC", "MF": "MAF", "MC": "MCO", "MD": "MDA",
+    "MX": "MEX", "MH": "MHL", "MK": "MKD", "ML": "MLI", "MT": "MLT", "ME": "MNE", "MN": "MNG",
+    "MP": "MRA", "MA": "MRC", "MU": "MRT", "MS": "MSR", "MR": "MTN", "MM": "MYA", "NI": "NCG",
+    "NC": "NCL", "NF": "NFK", "NU": "NIU", "NO": "NOR", "NP": "NPL", "NR": "NRU", "NZ": "NZL",
+    "PF": "OCE", "OM": "OMA", "PK": "PAK", "PW": "PLW", "PG": "PNG", "PA": "PNR", "PL": "POL",
+    "PT": "POR", "PY": "PRG", "PE": "PRU", "PS": "PSE", "PR": "PTR", "QA": "QAT", "XK": "RKS",
+    "RO": "ROU", "PH": "RP", "RU": "RUS", "SE": "S", "SB": "SLM", "SV": "SLV", "SX": "SXM",
+    "WS": "SMO", "SM": "SMR", "PM": "SPM", "RS": "SRB", "CH": "SUI", "SR": "SUR", "SK": "SVK",
+    "SI": "SVN", "SY": "SYR", "TC": "TCA", "TD": "TCD", "TH": "THA", "TJ": "TJK", "TM": "TKM",
+    "TK": "TOK", "TO": "TON", "TT": "TRD", "TN": "TUN", "TR": "TUR", "TV": "TUV", "TW": "TWN",
+    "AE": "UAE", "UA": "UKR", "UY": "URG", "US": "USA", "UZ": "UZB", "VC": "VCT", "VE": "VEN",
+    "VI": "VIR", "VG": "VRG", "VN": "VTN", "VU": "VUT", "WF": "WAL",
 }
 ITU_NEIGHBORS = {
-    "SVK": ["AUT", "CZE", "HNG", "POL"],
+    "SVK": ["AUT", "CZE", "HNG", "POL", "UKR"],
     "CZE": ["SVK", "AUT", "D", "POL"],
     "AUT": ["SVK", "CZE", "HNG", "SVN", "I", "SUI", "D"],
     "HNG": ["SVK", "AUT", "SVN", "HRV", "SRB", "ROU"],
+    "POL": ["SVK", "CZE", "D", "LTU", "BLR", "UKR"],
+    "D": ["AUT", "SUI", "F", "LUX", "BEL", "HOL", "DNK", "POL", "CZE"],
+    "SUI": ["D", "F", "I", "AUT"],
+    "F": ["BEL", "LUX", "D", "SUI", "I", "E", "G"],
+    "HOL": ["BEL", "D"],
+    "BEL": ["HOL", "F", "D", "LUX"],
+    "USA": ["CAN", "MEX"],
+    "CAN": ["USA", "ALS"],
+    "ALS": ["CAN"],
+    "MEX": ["USA", "GTM", "BLZ"],
+    "B": ["ARG", "URG", "PRG", "BOL", "PRU", "CLM", "VEN"],
+    "ARG": ["CHL", "URG", "B", "PRG", "BOL"],
 }
 ISO2_TO_RB_COUNTRY = {
     "SK": "Slovakia", "CZ": "Czech Republic", "AT": "Austria", "HU": "Hungary",
     "PL": "Poland", "DE": "Germany", "CH": "Switzerland", "FR": "France",
     "GB": "United Kingdom", "IE": "Ireland", "IT": "Italy", "ES": "Spain",
-    "NL": "Netherlands", "BE": "Belgium", "SE": "Sweden", "NO": "Norway",
-    "FI": "Finland", "US": "United States", "CA": "Canada", "MX": "Mexico",
-    "AU": "Australia", "NZ": "New Zealand", "JP": "Japan",
+    "PT": "Portugal", "NL": "Netherlands", "BE": "Belgium", "LU": "Luxembourg",
+    "DK": "Denmark", "SE": "Sweden", "NO": "Norway", "FI": "Finland",
+    "SI": "Slovenia", "HR": "Croatia", "RS": "Serbia", "RO": "Romania",
+    "BG": "Bulgaria", "GR": "Greece", "TR": "Turkey", "UA": "Ukraine",
+    "US": "United States", "CA": "Canada", "MX": "Mexico", "BR": "Brazil",
+    "AR": "Argentina", "CL": "Chile", "CO": "Colombia", "PE": "Peru",
+    "AU": "Australia", "NZ": "New Zealand", "JP": "Japan", "KR": "South Korea",
+    "TW": "Taiwan", "HK": "Hong Kong", "SG": "Singapore", "MY": "Malaysia",
+    "TH": "Thailand", "PH": "Philippines", "ID": "Indonesia", "IN": "India",
+    "IL": "Israel", "AE": "United Arab Emirates", "ZA": "South Africa",
 }
+
+
+def _resolve_primary_itu(cc: str, region: str, lat: float, lon: float) -> str | None:
+    cc = cc.upper()
+    reg = region.upper()
+    if cc == "US":
+        if reg in ("AK", "ALASKA") or (lat >= 51.0 and lon <= -129.0):
+            return "ALS"
+        if reg in ("HI", "HAWAII") or (18.5 <= lat <= 23.0 and lon <= -154.0):
+            return "HWA"
+        return "USA"
+    if cc == "ES" and (reg == "CN" or (lat < 30.0 and lon < -13.0)):
+        return "CNR"
+    if cc == "PT":
+        if lon < -20.0:
+            return "AZR"
+        if lat < 34.0 and lon < -15.0:
+            return "MDR"
+    if cc == "CL" and lon < -105.0:
+        return "PAQ"
+    return ISO2_TO_ITU.get(cc)
+
+
+def _load_airports_index() -> list[dict]:
+    global _AIRPORTS_INDEX
+    if _AIRPORTS_INDEX is not None:
+        return _AIRPORTS_INDEX
+    tsv_path = Path(__file__).resolve().parent / "site" / "assets" / "ourairports-vhf.tsv"
+    if not tsv_path.is_file():
+        tsv_path = WEB_ROOT / "assets" / "ourairports-vhf.tsv"
+    rows: list[dict] = []
+    if tsv_path.is_file():
+        for line in tsv_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            p = line.split("\t")
+            if len(p) < 8:
+                continue
+            try:
+                lat = float(p[1])
+                lon = float(p[2])
+            except ValueError:
+                continue
+            rows.append(
+                {
+                    "icao": p[0],
+                    "lat": lat,
+                    "lon": lon,
+                    "cc": p[3],
+                    "cont": p[4],
+                    "reg": p[5],
+                    "city": p[6],
+                    "name": p[7],
+                    "freqs": p[8] if len(p) > 8 else "",
+                }
+            )
+    _AIRPORTS_INDEX = rows
+    return rows
+
+
+def _reverse_geo_from_coords(lat: float, lon: float) -> dict | None:
+    idx = _load_airports_index()
+    if not idx:
+        return None
+    best = None
+    best_d = 1e9
+    for r in idx:
+        if abs(r["lat"] - lat) > 14.0:
+            continue
+        d = _haversine_km(lat, lon, r["lat"], r["lon"])
+        if d < best_d:
+            best_d = d
+            best = r
+    if best is None:
+        for r in idx:
+            d = _haversine_km(lat, lon, r["lat"], r["lon"])
+            if d < best_d:
+                best_d = d
+                best = r
+    if best is None:
+        return None
+    return {
+        "countryCode": best["cc"],
+        "continentCode": best["cont"],
+        "region": best["reg"],
+        "city": (best["city"] or best["name"]) if best_d <= 120.0 else "",
+    }
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -504,86 +628,205 @@ def _detect_server_geo() -> dict:
     if txt:
         try:
             j = json.loads(txt)
-            return {
-                "city": str(j.get("city", "")).strip(),
-                "region": str(j.get("region", "")).strip(),
-                "countryCode": str(j.get("country_code", "SK")).strip().upper(),
-                "continentCode": str(j.get("continent_code", "EU")).strip().upper(),
-                "latitude": float(j.get("latitude", 48.7386)),
-                "longitude": float(j.get("longitude", 19.1477)),
-            }
+            lat = float(j.get("latitude"))
+            lon = float(j.get("longitude"))
+            cc = str(j.get("country_code", "")).strip().upper()
+            if cc:
+                return {
+                    "city": str(j.get("city", "")).strip(),
+                    "region": str(j.get("region", "")).strip(),
+                    "countryCode": cc,
+                    "continentCode": str(j.get("continent_code", "")).strip().upper(),
+                    "latitude": lat,
+                    "longitude": lon,
+                }
+        except Exception:
+            pass
+    txt2 = _cached_get_text("https://ipwho.is/", ttl=1800.0, timeout=4.0)
+    if txt2:
+        try:
+            j = json.loads(txt2)
+            if j.get("success") is not False and j.get("country_code"):
+                return {
+                    "city": str(j.get("city", "")).strip(),
+                    "region": str(j.get("region_code") or j.get("region") or "").strip(),
+                    "countryCode": str(j.get("country_code", "")).strip().upper(),
+                    "continentCode": str(j.get("continent_code", "")).strip().upper(),
+                    "latitude": float(j.get("latitude", 0.0)),
+                    "longitude": float(j.get("longitude", 0.0)),
+                }
         except Exception:
             pass
     return {
-        "city": "Banská Bystrica",
+        "city": "",
         "region": "",
-        "countryCode": "SK",
-        "continentCode": "EU",
-        "latitude": 48.7386,
-        "longitude": 19.1477,
+        "countryCode": "",
+        "continentCode": "",
+        "latitude": 0.0,
+        "longitude": 0.0,
     }
 
 
-def _fetch_verified_fm(lat: float, lon: float, cc: str) -> list[dict]:
-    primary_itu = ISO2_TO_ITU.get(cc)
-    if not primary_itu:
+def _fetch_radiobrowser_fm(lat: float, lon: float, cc: str, city: str, region: str) -> list[dict]:
+    import re as _re
+    import urllib.parse as _up
+
+    if len(cc) != 2:
         return []
-    itus = [primary_itu] + ITU_NEIGHBORS.get(primary_itu, [])[:3]
-    candidates = []
-    for itu in itus:
-        txt = _cached_get_text(f"https://maps.fmdx.org/api/?itu={itu}", ttl=86400.0, timeout=8.0)
-        if not txt:
+    txt = None
+    for base in ("https://de1.api.radio-browser.info", "https://fi1.api.radio-browser.info"):
+        txt = _cached_get_text(
+            f"{base}/json/stations/search?countrycode={_up.quote(cc)}&limit=200&order=clickcount&reverse=true&hidebroken=true",
+            ttl=43200.0,
+            headers={"Accept": "application/json"},
+        )
+        if txt:
+            break
+    if not txt:
+        return []
+    try:
+        rows = json.loads(txt)
+    except Exception:
+        return []
+
+    lo_mhz, hi_mhz = (76.0, 95.0) if cc == "JP" else ((65.8, 108.0) if cc in ("RU", "BY", "UA", "MD") else (87.5, 108.0))
+    city_l = city.lower().strip()
+    reg_l = region.lower().strip()
+    cands = []
+    for r in rows:
+        name = _re.sub(r"\s+", " ", str(r.get("name") or "")).strip()
+        tags = str(r.get("tags") or "").strip()
+        state = str(r.get("state") or "").strip()
+        if not name:
             continue
+        hay = f"{name} {tags}"
+        hay_l = hay.lower()
+        matched_freq = None
+        for m in _re.finditer(r"(?<![\d.])(\d{2,3}\.\d{1,2})(?:\s*(?:MHz|FM))?(?![\d.])", hay, _re.I):
+            val = float(m.group(1))
+            if not (lo_mhz <= val <= hi_mhz):
+                continue
+            frac = m.group(1).split(".")[1]
+            if len(frac) == 2 and frac[1] not in ("0", "5") and "mhz" not in hay_l and "fm" not in hay_l:
+                continue
+            matched_freq = round(val, 2)
+            break
+        if matched_freq is None:
+            continue
+        dist = 0.0
         try:
-            data = json.loads(txt)
+            glat = float(r.get("geo_lat") or 0.0)
+            glon = float(r.get("geo_long") or 0.0)
+            if abs(glat) > 0.01 or abs(glon) > 0.01:
+                dist = round(_haversine_km(lat, lon, glat, glon), 1)
+                if dist > 150.0:
+                    continue
         except Exception:
-            continue
-        for loc in (data.get("locations") or {}).values():
-            try:
-                slat = float(loc.get("lat"))
-                slon = float(loc.get("lon"))
-            except Exception:
-                continue
-            dist = _haversine_km(lat, lon, slat, slon)
-            if dist > 75.0:
-                continue
-            site_name = str(loc.get("name", "")).strip()
-            for st in loc.get("stations") or []:
-                st_name = str(st.get("station", "")).strip()
-                try:
-                    freq = float(st.get("freq"))
-                except Exception:
-                    continue
-                if not st_name or freq < 65.0 or freq > 108.0:
-                    continue
-                erp = max(0.0, float(st.get("erp") or 0.0))
-                max_range = 75.0 if erp >= 10.0 else (50.0 if erp >= 1.0 else 28.0)
-                if dist > max_range:
-                    continue
-                score = max(erp, 0.05) / (max(dist, 1.2) ** 1.55)
-                candidates.append(
-                    {
-                        "name": f"{st_name} ({site_name})" if site_name else st_name,
-                        "station": st_name,
-                        "site": site_name,
-                        "frequencyMhz": round(freq, 3),
-                        "erpKw": round(erp, 2),
-                        "pi": str(st.get("pi") or "").strip().upper(),
-                        "distanceKm": round(dist, 1),
-                        "source": "FMLIST/FMDX",
-                        "_score": score,
-                    }
-                )
-    candidates.sort(key=lambda x: -x["_score"])
+            pass
+        score = int(r.get("clickcount") or 0) + 10
+        loc_blob = f"{hay_l} {state.lower()}"
+        if 0.0 < dist <= 65.0:
+            score += int(80000 - dist * 400)
+        elif len(city_l) >= 2 and city_l in loc_blob:
+            score += 55000
+        elif len(reg_l) >= 3 and reg_l in loc_blob:
+            score += 22000
+        cands.append(
+            {
+                "name": f"{name} ({state})" if state and state.lower() not in name.lower() else name,
+                "station": name,
+                "site": state,
+                "frequencyMhz": matched_freq,
+                "erpKw": 0.0,
+                "pi": "",
+                "distanceKm": dist,
+                "source": "RadioBrowser FM",
+                "_score": score,
+            }
+        )
+    cands.sort(key=lambda x: -x["_score"])
     picked = []
-    for c in candidates:
-        if not any(abs(p["frequencyMhz"] - c["frequencyMhz"]) < 0.04 for p in picked):
-            item = {k: v for k, v in c.items() if k != "_score"}
-            picked.append(item)
-            if len(picked) >= 28:
+    for c in cands:
+        if not any(abs(p["frequencyMhz"] - c["frequencyMhz"]) < 0.05 for p in picked):
+            picked.append({k: v for k, v in c.items() if k != "_score"})
+            if len(picked) >= 24:
                 break
     picked.sort(key=lambda x: x["frequencyMhz"])
     return picked
+
+
+def _fetch_verified_fm(lat: float, lon: float, cc: str, city: str = "", region: str = "") -> tuple[list[dict], str | None]:
+    primary_itu = _resolve_primary_itu(cc, region, lat, lon)
+    if primary_itu:
+        itus = [primary_itu] + ITU_NEIGHBORS.get(primary_itu, [])[:3]
+        payloads = []
+        for itu in itus:
+            txt = _cached_get_text(f"https://maps.fmdx.org/api/?itu={itu}", ttl=86400.0, timeout=8.0)
+            if txt:
+                try:
+                    payloads.append(json.loads(txt))
+                except Exception:
+                    pass
+
+        def _collect(high_km: float, med_km: float, low_km: float) -> list[dict]:
+            out_c = []
+            for data in payloads:
+                for loc in (data.get("locations") or {}).values():
+                    try:
+                        slat = float(loc.get("lat"))
+                        slon = float(loc.get("lon"))
+                    except Exception:
+                        continue
+                    if abs(slat - lat) > 1.5:
+                        continue
+                    dist = _haversine_km(lat, lon, slat, slon)
+                    if dist > high_km:
+                        continue
+                    site_name = str(loc.get("name", "")).strip()
+                    for st in loc.get("stations") or []:
+                        st_name = str(st.get("station", "")).strip()
+                        try:
+                            freq = float(st.get("freq"))
+                        except Exception:
+                            continue
+                        if not st_name or freq < 65.0 or freq > 108.0:
+                            continue
+                        erp = max(0.0, float(st.get("erp") or 0.0))
+                        max_range = high_km if erp >= 10.0 else (med_km if erp >= 1.0 else low_km)
+                        if dist > max_range:
+                            continue
+                        score = max(erp, 0.05) / (max(dist, 1.2) ** 1.55)
+                        out_c.append(
+                            {
+                                "name": f"{st_name} ({site_name})" if site_name else st_name,
+                                "station": st_name,
+                                "site": site_name,
+                                "frequencyMhz": round(freq, 3),
+                                "erpKw": round(erp, 2),
+                                "pi": str(st.get("pi") or "").strip().upper(),
+                                "distanceKm": round(dist, 1),
+                                "source": "FMLIST/FMDX",
+                                "_score": score,
+                            }
+                        )
+            return out_c
+
+        candidates = _collect(78.0, 52.0, 30.0)
+        if len(candidates) < 5:
+            candidates = _collect(135.0, 95.0, 55.0)
+        candidates.sort(key=lambda x: -x["_score"])
+        picked = []
+        for c in candidates:
+            if not any(abs(p["frequencyMhz"] - c["frequencyMhz"]) < 0.04 for p in picked):
+                picked.append({k: v for k, v in c.items() if k != "_score"})
+                if len(picked) >= 28:
+                    break
+        picked.sort(key=lambda x: x["frequencyMhz"])
+        if picked:
+            return picked, "FMLIST/FMDX"
+
+    rb_fm = _fetch_radiobrowser_fm(lat, lon, cc, city, region)
+    return rb_fm, ("RadioBrowser FM" if rb_fm else None)
 
 
 def _fetch_verified_repeaters(lat: float, lon: float, cc: str) -> tuple[list[dict], bool]:
@@ -708,98 +951,87 @@ def _fetch_verified_repeaters(lat: float, lon: float, cc: str) -> tuple[list[dic
 
 
 def _fetch_verified_airports(lat: float, lon: float) -> list[dict]:
-    import csv as _csv
-    import io as _io
-    import urllib.parse as _up
-
-    q = f'[out:json][timeout:5];nwr["aeroway"="aerodrome"]["icao"](around:125000,{lat:.3f},{lon:.3f});out tags center 45;'
-    ov_txt = _cached_get_text(
-        f"https://overpass-api.de/api/interpreter?data={_up.quote(q)}",
-        ttl=43200.0,
-        headers={"Accept": "application/json"},
-    )
-    csv_txt = _cached_get_text(
-        "https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv",
-        ttl=86400.0,
-    )
-    if not ov_txt or not csv_txt:
+    idx = _load_airports_index()
+    if not idx:
         return []
-    try:
-        elements = json.loads(ov_txt).get("elements") or []
-    except Exception:
-        return []
-
-    aerodromes = []
-    seen = set()
-    for el in elements:
-        tags = el.get("tags") or {}
-        icao = str(tags.get("icao", "")).strip().upper()
-        elat = el.get("lat") if el.get("lat") is not None else (el.get("center") or {}).get("lat")
-        elon = el.get("lon") if el.get("lon") is not None else (el.get("center") or {}).get("lon")
-        if len(icao) == 4 and icao.isalnum() and icao not in seen and elat is not None and elon is not None:
-            seen.add(icao)
-            aerodromes.append(
-                {
-                    "icao": icao,
-                    "name": str(tags.get("name:en") or tags.get("name") or icao).strip(),
-                    "dist": round(_haversine_km(lat, lon, float(elat), float(elon)), 1),
-                }
-            )
-    aerodromes.sort(key=lambda x: x["dist"])
-    top_map = {a["icao"]: a for a in aerodromes[:10]}
-    if not top_map:
-        return []
-
-    wanted = {"TWR", "APP", "DEP", "ATIS", "INFO", "AFIS", "CTAF", "GND", "RAD", "CNTR", "FSS"}
+    near = []
+    for r in idx:
+        if not r["freqs"] or abs(r["lat"] - lat) > 1.6:
+            continue
+        d = _haversine_km(lat, lon, r["lat"], r["lon"])
+        if d <= 160.0:
+            near.append((round(d, 1), r))
+    near.sort(key=lambda x: x[0])
+    rank = {"TWR": 0, "INFO": 1, "AFIS": 1, "CTAF": 1, "APP": 2, "RAD": 3, "ATIS": 4, "DEP": 5, "GND": 6, "CNTR": 7, "FSS": 8}
     out = []
-    reader = _csv.reader(_io.StringIO(csv_txt))
-    next(reader, None)
-    for cols in reader:
-        if len(cols) < 6:
-            continue
-        ident = cols[2].strip()
-        meta = top_map.get(ident)
-        if not meta:
-            continue
-        ftype = cols[3].strip().upper()
-        try:
-            mhz = float(cols[5])
-        except ValueError:
-            continue
-        if ftype in wanted and 118.0 <= mhz <= 137.0:
-            out.append(
-                {
-                    "icao": ident,
-                    "airportName": meta["name"],
-                    "freqType": ftype,
-                    "description": cols[4].strip(),
-                    "frequencyMhz": round(mhz, 3),
-                    "distanceKm": meta["dist"],
-                    "source": "OurAirports",
-                }
-            )
-    rank = {"TWR": 0, "INFO": 1, "AFIS": 1, "CTAF": 1, "APP": 2, "RAD": 3, "ATIS": 4, "GND": 5}
+    for dist, r in near[:10]:
+        for pair in r["freqs"].split(";"):
+            if ":" not in pair:
+                continue
+            ftype, m_str = pair.split(":", 1)
+            try:
+                mhz = float(m_str)
+            except ValueError:
+                continue
+            if 118.0 <= mhz <= 137.0:
+                out.append(
+                    {
+                        "icao": r["icao"],
+                        "airportName": r["name"],
+                        "freqType": ftype,
+                        "description": f"{r['name']} {ftype}",
+                        "frequencyMhz": round(mhz, 3),
+                        "distanceKm": dist,
+                        "source": "OurAirports",
+                    }
+                )
     out.sort(key=lambda x: (x["distanceKm"], rank.get(x["freqType"], 9)))
     return out[:16]
 
 
 def _build_rf_context_sync(q_lat: str | None, q_lon: str | None, q_cc: str | None, q_city: str | None) -> dict:
     geo = _detect_server_geo()
+    has_q_coords = False
     try:
-        lat = float(q_lat) if q_lat else geo["latitude"]
-        lon = float(q_lon) if q_lon else geo["longitude"]
+        if q_lat and q_lon:
+            lat = float(q_lat)
+            lon = float(q_lon)
+            has_q_coords = True
+        else:
+            lat, lon = geo["latitude"], geo["longitude"]
     except ValueError:
         lat, lon = geo["latitude"], geo["longitude"]
-    cc = (q_cc or geo["countryCode"] or "SK").strip().upper()
-    city = (q_city if q_city is not None else geo["city"]).strip()
 
-    fm_stations = _fetch_verified_fm(lat, lon, cc)
+    override_geo = has_q_coords and (
+        not geo["countryCode"] or _haversine_km(lat, lon, geo["latitude"], geo["longitude"]) > 60.0
+    )
+    rev = _reverse_geo_from_coords(lat, lon) if (override_geo or not geo["countryCode"]) else None
+
+    cc = (
+        q_cc
+        or (rev["countryCode"] if (override_geo and rev) else "")
+        or geo["countryCode"]
+        or (rev["countryCode"] if rev else "")
+    ).strip().upper()
+    cont = (
+        (rev["continentCode"] if (override_geo and rev) else "")
+        or geo.get("continentCode", "")
+        or (rev["continentCode"] if rev else "")
+    ).strip().upper()
+    city = (
+        q_city
+        if q_city is not None
+        else ((rev["city"] if rev else "") if override_geo else (geo["city"] or (rev["city"] if rev else "")))
+    ).strip()
+    region = (rev["region"] if (override_geo and rev) else geo.get("region", "")).strip()
+
+    fm_stations, fm_tag = _fetch_verified_fm(lat, lon, cc, city, region)
     repeaters, rb_active = _fetch_verified_repeaters(lat, lon, cc)
     airports = _fetch_verified_airports(lat, lon)
 
     sources = []
-    if fm_stations:
-        sources.append("FMLIST/FMDX")
+    if fm_tag:
+        sources.append(fm_tag)
     if rb_active:
         sources.append("RepeaterBook")
     if any(r["source"] == "SZR hamradio.sk" for r in repeaters):
@@ -808,13 +1040,22 @@ def _build_rf_context_sync(q_lat: str | None, q_lon: str | None, q_cc: str | Non
         sources.append("HearHam")
     if airports:
         sources.append("OurAirports")
-    sources.append("ITU/CEPT")
+    if cc in ("US", "CA", "MX") or cont in ("NA", "SA"):
+        sources.append("ITU-R R2 / FCC")
+    elif cc == "JP":
+        sources.append("ITU-R R3 / ARIB")
+    elif cc in ("AU", "NZ") or cont == "OC":
+        sources.append("ITU-R R3 / ACMA")
+    elif cont == "AS":
+        sources.append("ITU-R R3")
+    else:
+        sources.append("ITU/CEPT")
 
     return {
         "city": city,
-        "region": geo.get("region", ""),
+        "region": region,
         "countryCode": cc,
-        "continentCode": geo.get("continentCode", "EU"),
+        "continentCode": cont,
         "latitude": lat,
         "longitude": lon,
         "fmStations": fm_stations,

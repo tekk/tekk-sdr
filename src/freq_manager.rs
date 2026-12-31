@@ -4,7 +4,55 @@ use serde::{Deserialize, Serialize};
 use crate::dsp::demod::DemodMode;
 use crate::geo_presets::{build_localized_bookmarks, GeoLocationInfo};
 
-pub const CURRENT_PRESET_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_PRESET_SCHEMA_VERSION: u32 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BandPlanRegion {
+    #[default]
+    ItuR1,
+    ItuR2,
+    ItuR3,
+    Japan,
+}
+
+impl BandPlanRegion {
+    pub fn from_geo(country_code: &str, continent_code: &str, longitude: f64) -> Self {
+        let cc = country_code.trim().to_uppercase();
+        let cont = continent_code.trim().to_uppercase();
+        if cc == "JP" {
+            return Self::Japan;
+        }
+        if matches!(
+            cc.as_str(),
+            "US" | "CA" | "MX" | "BR" | "AR" | "CL" | "CO" | "PE" | "UY" | "PY" | "BO" | "EC"
+                | "VE" | "CR" | "PA" | "GT" | "SV" | "HN" | "NI" | "CU" | "DO" | "PR" | "JM"
+        ) || matches!(cont.as_str(), "NA" | "SA")
+            || (cont.is_empty() && longitude < -32.0)
+        {
+            return Self::ItuR2;
+        }
+        if matches!(
+            cc.as_str(),
+            "AU" | "NZ" | "KR" | "CN" | "TW" | "HK" | "MO" | "SG" | "MY" | "TH" | "VN" | "PH"
+                | "ID" | "IN" | "PK" | "BD" | "LK" | "NP"
+        ) || cont == "OC"
+            || (cont == "AS" && longitude >= 65.0)
+            || (cont.is_empty() && longitude >= 95.0)
+        {
+            return Self::ItuR3;
+        }
+        Self::ItuR1
+    }
+
+    pub fn allocations(self) -> &'static [BandAllocation] {
+        match self {
+            Self::ItuR1 => ITU_R1_BAND_PLAN,
+            Self::ItuR2 => ITU_R2_BAND_PLAN,
+            Self::ItuR3 => ITU_R3_BAND_PLAN,
+            Self::Japan => JAPAN_BAND_PLAN,
+        }
+    }
+}
 
 pub const LIST_GENERAL: &str = "General";
 pub const LIST_FM_BROADCAST: &str = "FM Broadcast";
@@ -263,6 +311,441 @@ pub const ITU_R1_BAND_PLAN: &[BandAllocation] = &[
     },
 ];
 
+pub const ITU_R2_BAND_PLAN: &[BandAllocation] = &[
+    BandAllocation {
+        name: "AM Broadcast",
+        category: BandCategory::Broadcast,
+        start_hz: 530_000,
+        end_hz: 1_705_000,
+    },
+    BandAllocation {
+        name: "160m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 1_800_000,
+        end_hz: 2_000_000,
+    },
+    BandAllocation {
+        name: "80m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 3_500_000,
+        end_hz: 4_000_000,
+    },
+    BandAllocation {
+        name: "40m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 7_000_000,
+        end_hz: 7_300_000,
+    },
+    BandAllocation {
+        name: "20m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 14_000_000,
+        end_hz: 14_350_000,
+    },
+    BandAllocation {
+        name: "15m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 21_000_000,
+        end_hz: 21_450_000,
+    },
+    BandAllocation {
+        name: "CB Radio",
+        category: BandCategory::IsmPmr,
+        start_hz: 26_965_000,
+        end_hz: 27_405_000,
+    },
+    BandAllocation {
+        name: "10m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 28_000_000,
+        end_hz: 29_700_000,
+    },
+    BandAllocation {
+        name: "6m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 50_000_000,
+        end_hz: 54_000_000,
+    },
+    BandAllocation {
+        name: "FM Broadcast",
+        category: BandCategory::Broadcast,
+        start_hz: 87_900_000,
+        end_hz: 107_900_000,
+    },
+    BandAllocation {
+        name: "VOR / ILS Nav",
+        category: BandCategory::Aviation,
+        start_hz: 108_000_000,
+        end_hz: 117_975_000,
+    },
+    BandAllocation {
+        name: "Airband Voice",
+        category: BandCategory::Aviation,
+        start_hz: 118_000_000,
+        end_hz: 137_000_000,
+    },
+    BandAllocation {
+        name: "Weather Sat",
+        category: BandCategory::SatelliteNav,
+        start_hz: 137_000_000,
+        end_hz: 138_000_000,
+    },
+    BandAllocation {
+        name: "2m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 144_000_000,
+        end_hz: 148_000_000,
+    },
+    BandAllocation {
+        name: "MURS VHF",
+        category: BandCategory::IsmPmr,
+        start_hz: 151_820_000,
+        end_hz: 154_600_000,
+    },
+    BandAllocation {
+        name: "Marine VHF",
+        category: BandCategory::Marine,
+        start_hz: 156_000_000,
+        end_hz: 162_050_000,
+    },
+    BandAllocation {
+        name: "NOAA WX",
+        category: BandCategory::Marine,
+        start_hz: 162_400_000,
+        end_hz: 162_550_000,
+    },
+    BandAllocation {
+        name: "1.25m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 222_000_000,
+        end_hz: 225_000_000,
+    },
+    BandAllocation {
+        name: "ISM 315 MHz",
+        category: BandCategory::IsmPmr,
+        start_hz: 314_000_000,
+        end_hz: 316_000_000,
+    },
+    BandAllocation {
+        name: "Radiosondes",
+        category: BandCategory::SatelliteNav,
+        start_hz: 400_150_000,
+        end_hz: 406_000_000,
+    },
+    BandAllocation {
+        name: "70cm Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 420_000_000,
+        end_hz: 450_000_000,
+    },
+    BandAllocation {
+        name: "FRS / GMRS",
+        category: BandCategory::IsmPmr,
+        start_hz: 462_550_000,
+        end_hz: 467_725_000,
+    },
+    BandAllocation {
+        name: "ISM / LoRa 915",
+        category: BandCategory::IsmPmr,
+        start_hz: 902_000_000,
+        end_hz: 928_000_000,
+    },
+    BandAllocation {
+        name: "UAT ADS-B 978",
+        category: BandCategory::Aviation,
+        start_hz: 977_000_000,
+        end_hz: 979_000_000,
+    },
+    BandAllocation {
+        name: "ADS-B / Mode-S",
+        category: BandCategory::Aviation,
+        start_hz: 1_088_000_000,
+        end_hz: 1_092_000_000,
+    },
+    BandAllocation {
+        name: "23cm Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 1_240_000_000,
+        end_hz: 1_300_000_000,
+    },
+    BandAllocation {
+        name: "GPS L1",
+        category: BandCategory::SatelliteNav,
+        start_hz: 1_574_000_000,
+        end_hz: 1_577_000_000,
+    },
+    BandAllocation {
+        name: "GOES / HRPT",
+        category: BandCategory::SatelliteNav,
+        start_hz: 1_690_000_000,
+        end_hz: 1_710_000_000,
+    },
+    BandAllocation {
+        name: "2.4 GHz ISM",
+        category: BandCategory::IsmPmr,
+        start_hz: 2_400_000_000,
+        end_hz: 2_483_500_000,
+    },
+];
+
+pub const ITU_R3_BAND_PLAN: &[BandAllocation] = &[
+    BandAllocation {
+        name: "MW Broadcast",
+        category: BandCategory::Broadcast,
+        start_hz: 526_500,
+        end_hz: 1_606_500,
+    },
+    BandAllocation {
+        name: "40m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 7_000_000,
+        end_hz: 7_300_000,
+    },
+    BandAllocation {
+        name: "20m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 14_000_000,
+        end_hz: 14_350_000,
+    },
+    BandAllocation {
+        name: "CB Radio",
+        category: BandCategory::IsmPmr,
+        start_hz: 26_965_000,
+        end_hz: 27_405_000,
+    },
+    BandAllocation {
+        name: "10m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 28_000_000,
+        end_hz: 29_700_000,
+    },
+    BandAllocation {
+        name: "6m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 50_000_000,
+        end_hz: 54_000_000,
+    },
+    BandAllocation {
+        name: "FM Broadcast",
+        category: BandCategory::Broadcast,
+        start_hz: 87_500_000,
+        end_hz: 108_000_000,
+    },
+    BandAllocation {
+        name: "VOR / ILS Nav",
+        category: BandCategory::Aviation,
+        start_hz: 108_000_000,
+        end_hz: 117_975_000,
+    },
+    BandAllocation {
+        name: "Airband Voice",
+        category: BandCategory::Aviation,
+        start_hz: 118_000_000,
+        end_hz: 137_000_000,
+    },
+    BandAllocation {
+        name: "Weather Sat",
+        category: BandCategory::SatelliteNav,
+        start_hz: 137_000_000,
+        end_hz: 138_000_000,
+    },
+    BandAllocation {
+        name: "2m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 144_000_000,
+        end_hz: 148_000_000,
+    },
+    BandAllocation {
+        name: "Marine VHF",
+        category: BandCategory::Marine,
+        start_hz: 156_000_000,
+        end_hz: 162_050_000,
+    },
+    BandAllocation {
+        name: "DAB+ Band III",
+        category: BandCategory::Broadcast,
+        start_hz: 174_000_000,
+        end_hz: 230_000_000,
+    },
+    BandAllocation {
+        name: "Radiosondes",
+        category: BandCategory::SatelliteNav,
+        start_hz: 400_150_000,
+        end_hz: 406_000_000,
+    },
+    BandAllocation {
+        name: "70cm Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 430_000_000,
+        end_hz: 450_000_000,
+    },
+    BandAllocation {
+        name: "ISM 433 MHz",
+        category: BandCategory::IsmPmr,
+        start_hz: 433_050_000,
+        end_hz: 434_790_000,
+    },
+    BandAllocation {
+        name: "UHF CB",
+        category: BandCategory::IsmPmr,
+        start_hz: 476_425_000,
+        end_hz: 477_412_500,
+    },
+    BandAllocation {
+        name: "ISM / LoRa 915-928",
+        category: BandCategory::IsmPmr,
+        start_hz: 915_000_000,
+        end_hz: 928_000_000,
+    },
+    BandAllocation {
+        name: "ADS-B / Mode-S",
+        category: BandCategory::Aviation,
+        start_hz: 1_088_000_000,
+        end_hz: 1_092_000_000,
+    },
+    BandAllocation {
+        name: "23cm Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 1_240_000_000,
+        end_hz: 1_300_000_000,
+    },
+    BandAllocation {
+        name: "GPS L1",
+        category: BandCategory::SatelliteNav,
+        start_hz: 1_574_000_000,
+        end_hz: 1_577_000_000,
+    },
+    BandAllocation {
+        name: "Weather Sat LRIT/HRPT",
+        category: BandCategory::SatelliteNav,
+        start_hz: 1_690_000_000,
+        end_hz: 1_710_000_000,
+    },
+    BandAllocation {
+        name: "2.4 GHz ISM",
+        category: BandCategory::IsmPmr,
+        start_hz: 2_400_000_000,
+        end_hz: 2_483_500_000,
+    },
+];
+
+pub const JAPAN_BAND_PLAN: &[BandAllocation] = &[
+    BandAllocation {
+        name: "MW Broadcast",
+        category: BandCategory::Broadcast,
+        start_hz: 526_500,
+        end_hz: 1_606_500,
+    },
+    BandAllocation {
+        name: "40m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 7_000_000,
+        end_hz: 7_200_000,
+    },
+    BandAllocation {
+        name: "20m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 14_000_000,
+        end_hz: 14_350_000,
+    },
+    BandAllocation {
+        name: "6m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 50_000_000,
+        end_hz: 54_000_000,
+    },
+    BandAllocation {
+        name: "FM Broadcast JP",
+        category: BandCategory::Broadcast,
+        start_hz: 76_000_000,
+        end_hz: 95_000_000,
+    },
+    BandAllocation {
+        name: "VOR / ILS Nav",
+        category: BandCategory::Aviation,
+        start_hz: 108_000_000,
+        end_hz: 117_975_000,
+    },
+    BandAllocation {
+        name: "Airband Voice",
+        category: BandCategory::Aviation,
+        start_hz: 118_000_000,
+        end_hz: 137_000_000,
+    },
+    BandAllocation {
+        name: "Weather Sat",
+        category: BandCategory::SatelliteNav,
+        start_hz: 137_000_000,
+        end_hz: 138_000_000,
+    },
+    BandAllocation {
+        name: "2m Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 144_000_000,
+        end_hz: 146_000_000,
+    },
+    BandAllocation {
+        name: "Marine VHF",
+        category: BandCategory::Marine,
+        start_hz: 156_000_000,
+        end_hz: 162_050_000,
+    },
+    BandAllocation {
+        name: "Digital Conv JP",
+        category: BandCategory::IsmPmr,
+        start_hz: 351_168_750,
+        end_hz: 351_381_250,
+    },
+    BandAllocation {
+        name: "Radiosondes",
+        category: BandCategory::SatelliteNav,
+        start_hz: 400_150_000,
+        end_hz: 406_000_000,
+    },
+    BandAllocation {
+        name: "Specific LP JP",
+        category: BandCategory::IsmPmr,
+        start_hz: 421_575_000,
+        end_hz: 422_300_000,
+    },
+    BandAllocation {
+        name: "70cm Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 430_000_000,
+        end_hz: 440_000_000,
+    },
+    BandAllocation {
+        name: "ISM / LoRa JP920",
+        category: BandCategory::IsmPmr,
+        start_hz: 920_000_000,
+        end_hz: 928_000_000,
+    },
+    BandAllocation {
+        name: "ADS-B / Mode-S",
+        category: BandCategory::Aviation,
+        start_hz: 1_088_000_000,
+        end_hz: 1_092_000_000,
+    },
+    BandAllocation {
+        name: "23cm Amateur",
+        category: BandCategory::Amateur,
+        start_hz: 1_260_000_000,
+        end_hz: 1_300_000_000,
+    },
+    BandAllocation {
+        name: "GPS L1",
+        category: BandCategory::SatelliteNav,
+        start_hz: 1_574_000_000,
+        end_hz: 1_577_000_000,
+    },
+    BandAllocation {
+        name: "2.4 GHz ISM",
+        category: BandCategory::IsmPmr,
+        start_hz: 2_400_000_000,
+        end_hz: 2_483_500_000,
+    },
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrequencyManagerState {
     pub lists: Vec<String>,
@@ -273,6 +756,10 @@ pub struct FrequencyManagerState {
     pub show_band_plan: bool,
     #[serde(default)]
     pub detected_location: String,
+    #[serde(default)]
+    pub detected_country_code: String,
+    #[serde(default)]
+    pub band_plan_region: BandPlanRegion,
     #[serde(default)]
     pub verified_sources_summary: String,
     #[serde(default)]
@@ -378,6 +865,8 @@ impl Default for FrequencyManagerState {
             show_bookmarks_in_spectrum: true,
             show_band_plan: true,
             detected_location: String::new(),
+            detected_country_code: String::new(),
+            band_plan_region: BandPlanRegion::ItuR1,
             verified_sources_summary: "ITU/CEPT".to_string(),
             repeaterbook_configured: false,
             preset_schema_version: 0,
@@ -459,6 +948,12 @@ impl FrequencyManagerState {
         self.bookmarks = localized;
         self.selected_index = None;
         self.detected_location = geo.display_badge();
+        self.detected_country_code = geo.country_code.trim().to_uppercase();
+        self.band_plan_region = BandPlanRegion::from_geo(
+            &self.detected_country_code,
+            &geo.continent_code,
+            geo.longitude,
+        );
         self.verified_sources_summary = if geo.verified_sources.is_empty() {
             "ITU/CEPT".to_string()
         } else {
@@ -467,5 +962,12 @@ impl FrequencyManagerState {
         self.repeaterbook_configured = geo.repeaterbook_configured;
         self.preset_schema_version = CURRENT_PRESET_SCHEMA_VERSION;
         self.locating_in_progress = false;
+    }
+
+    pub fn is_central_europe_region(&self) -> bool {
+        matches!(
+            self.detected_country_code.as_str(),
+            "SK" | "CZ" | "PL" | "HU" | "SI" | "HR" | "RO" | "RS" | "BA" | "ME"
+        )
     }
 }

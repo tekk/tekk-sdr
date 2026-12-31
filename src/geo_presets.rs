@@ -139,11 +139,32 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
     let cc = geo.country_code.trim().to_uppercase();
     let cont = geo.continent_code.trim().to_uppercase();
 
-    let is_north_america = matches!(cc.as_str(), "US" | "CA" | "MX") || cont == "NA";
-    let is_americas = is_north_america || cont == "SA" || geo.longitude < -30.0;
+    let is_north_america =
+        matches!(cc.as_str(), "US" | "CA" | "MX" | "PR" | "VI" | "BM" | "BS") || (cont == "NA" && cc.is_empty());
+    let is_noaa_wx_region = matches!(cc.as_str(), "US" | "CA" | "PR" | "VI" | "BM" | "BS");
+    let is_south_or_central_america = cont == "SA"
+        || (!is_north_america
+            && (cont == "NA"
+                || matches!(
+                    cc.as_str(),
+                    "BR" | "AR" | "CL" | "CO" | "PE" | "UY" | "PY" | "BO" | "EC" | "VE" | "CR"
+                        | "PA" | "GT" | "SV" | "HN" | "NI" | "CU" | "DO" | "JM"
+                )));
+    let is_americas = is_north_america
+        || is_south_or_central_america
+        || (cont.is_empty() && geo.longitude < -32.0);
     let is_japan = cc == "JP";
-    let is_au_nz = matches!(cc.as_str(), "AU" | "NZ");
-    let is_apac = is_japan || is_au_nz || geo.longitude > 65.0;
+    let is_korea = cc == "KR";
+    let is_cn_tw_hk = matches!(cc.as_str(), "CN" | "TW" | "HK" | "MO");
+    let is_au_nz = matches!(cc.as_str(), "AU" | "NZ") || cont == "OC";
+    let is_apac = is_japan
+        || is_korea
+        || is_cn_tw_hk
+        || is_au_nz
+        || (cont == "AS" && geo.longitude >= 65.0)
+        || (cont.is_empty() && geo.longitude >= 95.0);
+    // Es'hail-2 / QO-100 geostationary footprint at 25.9°E covers Brazil through Europe/Africa/ME to India/Thailand
+    let has_qo100_footprint = (-48.0..=103.0).contains(&geo.longitude) && geo.latitude.abs() <= 74.0;
     let is_emea = !is_americas && !is_apac;
 
     // ------------------------------------------------------------------------
@@ -271,6 +292,16 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
             out.push(b.clone());
             Some(b)
         }
+        "AU" => {
+            let b = bm_src("DAB+ Metro 9A/9B", LIST_FM_BROADCAST, 202_928_000, 240_000.0, DemodMode::Raw, "ACMA T-DAB+");
+            out.push(b.clone());
+            Some(b)
+        }
+        "KR" => {
+            let b = bm_src("T-DMB / DAB Korea 12B", LIST_FM_BROADCAST, 207_008_000, 240_000.0, DemodMode::Raw, "MSIT T-DMB");
+            out.push(b.clone());
+            Some(b)
+        }
         _ => None,
     };
 
@@ -373,24 +404,31 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
     out.push(bm_src("Air-to-Air Interpilot", LIST_AVIATION_MARINE, 123_450_000, 10_000.0, DemodMode::Am, "ICAO Annex 10"));
     out.push(bm_src("Mil Air Guard UHF", LIST_AVIATION_MARINE, 243_000_000, 12_500.0, DemodMode::Am, "ITU / ICAO"));
 
-    if is_north_america {
-        out.push(bm_src("FAA Flight Service", LIST_AVIATION_MARINE, 122_200_000, 10_000.0, DemodMode::Am, "FAA AIM"));
-        out.push(bm_src("Air-to-Air VFR (NA)", LIST_AVIATION_MARINE, 122_750_000, 10_000.0, DemodMode::Am, "FAA AIM"));
-        out.push(bm_src("Multicom Uncontrolled", LIST_AVIATION_MARINE, 122_900_000, 10_000.0, DemodMode::Am, "FAA AIM"));
-        out.push(bm_src("ACARS Primary (NA)", LIST_AVIATION_MARINE, 131_550_000, 12_500.0, DemodMode::Am, "ARINC 618"));
+    if is_americas {
+        out.push(bm_src("FAA / ICAO Flight Service", LIST_AVIATION_MARINE, 122_200_000, 10_000.0, DemodMode::Am, "FAA / ICAO R2"));
+        out.push(bm_src("Air-to-Air VFR (R2)", LIST_AVIATION_MARINE, 122_750_000, 10_000.0, DemodMode::Am, "FAA / ICAO R2"));
+        out.push(bm_src("Multicom Uncontrolled", LIST_AVIATION_MARINE, 122_800_000, 10_000.0, DemodMode::Am, "FAA / ICAO R2"));
+        out.push(bm_src("ACARS Primary (Americas)", LIST_AVIATION_MARINE, 131_550_000, 12_500.0, DemodMode::Am, "ARINC 618"));
         out.push(bm_src("VDL2 Aviation Data", LIST_AVIATION_MARINE, 136_975_000, 25_000.0, DemodMode::Raw, "ICAO VDL-M2"));
-        out.push(bm_src("UAT ADS-B 978 MHz", LIST_AVIATION_MARINE, 978_000_000, 240_000.0, DemodMode::Raw, "FAA ADS-B"));
-        // Official 7 NOAA / Environment Canada Weather Radio channels
-        out.push(bm_src("NOAA Weather WX1", LIST_AVIATION_MARINE, 162_550_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
-        out.push(bm_src("NOAA Weather WX2", LIST_AVIATION_MARINE, 162_400_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
-        out.push(bm_src("NOAA Weather WX3", LIST_AVIATION_MARINE, 162_475_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
-        out.push(bm_src("NOAA Weather WX4", LIST_AVIATION_MARINE, 162_425_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
-        out.push(bm_src("NOAA Weather WX5", LIST_AVIATION_MARINE, 162_450_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
-        out.push(bm_src("NOAA Weather WX6", LIST_AVIATION_MARINE, 162_500_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
-        out.push(bm_src("NOAA Weather WX7", LIST_AVIATION_MARINE, 162_525_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
+        if is_noaa_wx_region {
+            out.push(bm_src("UAT ADS-B 978 MHz", LIST_AVIATION_MARINE, 978_000_000, 240_000.0, DemodMode::Raw, "FAA ADS-B"));
+            // Official 7 NOAA / Environment Canada Weather Radio channels
+            out.push(bm_src("NOAA Weather WX1", LIST_AVIATION_MARINE, 162_550_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
+            out.push(bm_src("NOAA Weather WX2", LIST_AVIATION_MARINE, 162_400_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
+            out.push(bm_src("NOAA Weather WX3", LIST_AVIATION_MARINE, 162_475_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
+            out.push(bm_src("NOAA Weather WX4", LIST_AVIATION_MARINE, 162_425_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
+            out.push(bm_src("NOAA Weather WX5", LIST_AVIATION_MARINE, 162_450_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
+            out.push(bm_src("NOAA Weather WX6", LIST_AVIATION_MARINE, 162_500_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
+            out.push(bm_src("NOAA Weather WX7", LIST_AVIATION_MARINE, 162_525_000, 12_500.0, DemodMode::Nfm, "NOAA NWR"));
+        }
+    } else if is_apac {
+        let acars_primary = if is_japan { 131_450_000 } else { 131_550_000 };
+        out.push(bm_src("ACARS Primary APAC", LIST_AVIATION_MARINE, acars_primary, 12_500.0, DemodMode::Am, "ARINC / SITA"));
+        out.push(bm_src("ACARS Secondary APAC", LIST_AVIATION_MARINE, 131_725_000, 12_500.0, DemodMode::Am, "SITA AIRCOM"));
+        out.push(bm_src("VDL2 CSC (136.975M)", LIST_AVIATION_MARINE, 136_975_000, 25_000.0, DemodMode::Raw, "ICAO VDL-M2"));
     } else {
-        out.push(bm_src("ACARS Primary EU", LIST_AVIATION_MARINE, 131_725_000, 12_500.0, DemodMode::Am, "ARINC / SITA"));
-        out.push(bm_src("ACARS Secondary EU", LIST_AVIATION_MARINE, 131_525_000, 12_500.0, DemodMode::Am, "ARINC / SITA"));
+        out.push(bm_src("ACARS Primary EMEA", LIST_AVIATION_MARINE, 131_725_000, 12_500.0, DemodMode::Am, "ARINC / SITA"));
+        out.push(bm_src("ACARS Secondary EMEA", LIST_AVIATION_MARINE, 131_525_000, 12_500.0, DemodMode::Am, "ARINC / SITA"));
         out.push(bm_src("VDL2 CSC (136.975M)", LIST_AVIATION_MARINE, 136_975_000, 25_000.0, DemodMode::Raw, "ICAO VDL-M2"));
     }
 
@@ -440,26 +478,52 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
         }
     }
 
-    if is_north_america {
-        out.push(bm_src("6m FM Calling (R2)", LIST_AMATEUR_RADIO, 52_525_000, 12_500.0, DemodMode::Nfm, "ARRL / IARU R2"));
-        out.push(bm_src("6m SSB Calling", LIST_AMATEUR_RADIO, 50_125_000, 2_800.0, DemodMode::Usb, "ARRL / IARU R2"));
+    if is_americas {
+        out.push(bm_src("6m FM Calling (R2)", LIST_AMATEUR_RADIO, 52_525_000, 12_500.0, DemodMode::Nfm, "IARU R2 Bandplan"));
+        out.push(bm_src("6m SSB Calling", LIST_AMATEUR_RADIO, 50_125_000, 2_800.0, DemodMode::Usb, "IARU R2 Bandplan"));
         out.push(bm_src("6m FT8", LIST_AMATEUR_RADIO, 50_313_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
-        out.push(bm_src("2m National Simplex", LIST_AMATEUR_RADIO, 146_520_000, 12_500.0, DemodMode::Nfm, "ARRL / IARU R2"));
-        out.push(bm_src("2m SSB Calling (R2)", LIST_AMATEUR_RADIO, 144_200_000, 2_800.0, DemodMode::Usb, "ARRL / IARU R2"));
+        out.push(bm_src("2m FM Calling (R2)", LIST_AMATEUR_RADIO, 146_520_000, 12_500.0, DemodMode::Nfm, "IARU R2 Bandplan"));
+        out.push(bm_src("2m SSB Calling (R2)", LIST_AMATEUR_RADIO, 144_200_000, 2_800.0, DemodMode::Usb, "IARU R2 Bandplan"));
         out.push(bm_src("2m FT8", LIST_AMATEUR_RADIO, 144_174_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
-        out.push(bm_src("APRS North America", LIST_AMATEUR_RADIO, 144_390_000, 12_500.0, DemodMode::Nfm, "ARRL / APRS.org"));
-        out.push(bm_src("1.25m Calling (R2)", LIST_AMATEUR_RADIO, 223_500_000, 12_500.0, DemodMode::Nfm, "ARRL / IARU R2"));
-        out.push(bm_src("70cm National Simplex", LIST_AMATEUR_RADIO, 446_000_000, 12_500.0, DemodMode::Nfm, "ARRL / IARU R2"));
-        out.push(bm_src("70cm SSB Calling (R2)", LIST_AMATEUR_RADIO, 432_100_000, 2_800.0, DemodMode::Usb, "ARRL / IARU R2"));
+        let aprs_r2 = if matches!(cc.as_str(), "BR" | "AR" | "UY" | "PY") {
+            ("APRS South America", 145_570_000)
+        } else {
+            ("APRS Americas", 144_390_000)
+        };
+        out.push(bm_src(aprs_r2.0, LIST_AMATEUR_RADIO, aprs_r2.1, 12_500.0, DemodMode::Nfm, "IARU R2 / APRS.org"));
+        if is_north_america {
+            out.push(bm_src("1.25m Calling (R2)", LIST_AMATEUR_RADIO, 223_500_000, 12_500.0, DemodMode::Nfm, "ARRL / IARU R2"));
+        }
+        let uhf_simplex = if matches!(cc.as_str(), "BR" | "AR" | "UY") {
+            433_500_000
+        } else {
+            446_000_000
+        };
+        out.push(bm_src("70cm FM Simplex (R2)", LIST_AMATEUR_RADIO, uhf_simplex, 12_500.0, DemodMode::Nfm, "IARU R2 Bandplan"));
+        out.push(bm_src("70cm SSB Calling (R2)", LIST_AMATEUR_RADIO, 432_100_000, 2_800.0, DemodMode::Usb, "IARU R2 Bandplan"));
     } else if is_japan {
         out.push(bm_src("6m FM Calling (JARL)", LIST_AMATEUR_RADIO, 51_000_000, 12_500.0, DemodMode::Nfm, "JARL Bandplan"));
         out.push(bm_src("2m FM Calling (JARL)", LIST_AMATEUR_RADIO, 145_000_000, 12_500.0, DemodMode::Nfm, "JARL Bandplan"));
         out.push(bm_src("APRS Japan", LIST_AMATEUR_RADIO, 144_660_000, 12_500.0, DemodMode::Nfm, "JARL Bandplan"));
         out.push(bm_src("70cm FM Calling (JARL)", LIST_AMATEUR_RADIO, 433_000_000, 12_500.0, DemodMode::Nfm, "JARL Bandplan"));
+    } else if is_korea {
+        out.push(bm_src("2m FM Calling (KARL)", LIST_AMATEUR_RADIO, 145_000_000, 12_500.0, DemodMode::Nfm, "KARL / IARU R3"));
+        out.push(bm_src("APRS Korea", LIST_AMATEUR_RADIO, 144_620_000, 12_500.0, DemodMode::Nfm, "KARL / APRS.org"));
+        out.push(bm_src("70cm FM Calling (KARL)", LIST_AMATEUR_RADIO, 435_000_000, 12_500.0, DemodMode::Nfm, "KARL / IARU R3"));
+    } else if is_cn_tw_hk {
+        out.push(bm_src("2m FM Calling (R3)", LIST_AMATEUR_RADIO, 145_000_000, 12_500.0, DemodMode::Nfm, "CRAC / IARU R3"));
+        out.push(bm_src("APRS CN / TW / HK", LIST_AMATEUR_RADIO, 144_640_000, 12_500.0, DemodMode::Nfm, "CRAC / APRS.org"));
+        let uhf_call = if cc == "CN" { 438_500_000 } else { 433_000_000 };
+        out.push(bm_src("70cm FM Calling (R3)", LIST_AMATEUR_RADIO, uhf_call, 12_500.0, DemodMode::Nfm, "IARU R3 Bandplan"));
     } else if is_au_nz {
         out.push(bm_src("2m FM Calling (WIA/NZART)", LIST_AMATEUR_RADIO, 146_500_000, 12_500.0, DemodMode::Nfm, "WIA / IARU R3"));
         out.push(bm_src("APRS AU/NZ", LIST_AMATEUR_RADIO, 145_175_000, 12_500.0, DemodMode::Nfm, "WIA / IARU R3"));
         out.push(bm_src("70cm Calling (WIA/NZART)", LIST_AMATEUR_RADIO, 439_000_000, 12_500.0, DemodMode::Nfm, "WIA / IARU R3"));
+    } else if is_apac {
+        out.push(bm_src("2m FM Calling (IARU R3)", LIST_AMATEUR_RADIO, 145_000_000, 12_500.0, DemodMode::Nfm, "IARU R3 Bandplan"));
+        out.push(bm_src("2m SSB Calling (R3)", LIST_AMATEUR_RADIO, 144_200_000, 2_800.0, DemodMode::Usb, "IARU R3 Bandplan"));
+        out.push(bm_src("APRS Region 3", LIST_AMATEUR_RADIO, 144_390_000, 12_500.0, DemodMode::Nfm, "IARU R3 / APRS.org"));
+        out.push(bm_src("70cm FM Calling (R3)", LIST_AMATEUR_RADIO, 433_500_000, 12_500.0, DemodMode::Nfm, "IARU R3 Bandplan"));
     } else {
         // Official IARU Region 1 VHF/UHF Bandplan
         out.push(bm_src("6m SSB Calling (R1)", LIST_AMATEUR_RADIO, 50_150_000, 2_800.0, DemodMode::Usb, "IARU R1 Bandplan"));
@@ -514,9 +578,11 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
     out.push(bm_src("Meteor-M LRPT Backup", LIST_SATELLITES, 137_100_000, 120_000.0, DemodMode::Raw, "WMO OSCAR"));
     out.push(bm_src("Meteor / MetOp HRPT L-Band", LIST_SATELLITES, 1_704_500_000, 240_000.0, DemodMode::Raw, "WMO OSCAR"));
 
-    if is_emea {
+    if has_qo100_footprint {
         out.push(bm_src("QO-100 NB Beacon (LNB IF)", LIST_SATELLITES, 739_500_000, 2_800.0, DemodMode::Usb, "AMSAT-DL / QARS"));
         out.push(bm_src("QO-100 SSB Center (LNB IF)", LIST_SATELLITES, 739_750_000, 2_800.0, DemodMode::Usb, "AMSAT-DL / QARS"));
+    }
+    if is_emea {
         out.push(bm_src("Elektro-L LRIT Weather", LIST_SATELLITES, 1_691_000_000, 240_000.0, DemodMode::Raw, "WMO OSCAR"));
         out.push(bm_src("Inmarsat STD-C EMEA", LIST_SATELLITES, 1_537_700_000, 4_000.0, DemodMode::Usb, "Inmarsat"));
     } else if is_americas {
@@ -524,6 +590,7 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
         out.push(bm_src("Inmarsat STD-C Americas", LIST_SATELLITES, 1_539_500_000, 4_000.0, DemodMode::Usb, "Inmarsat"));
     } else {
         out.push(bm_src("GK-2A Geo-Kompsat LRIT", LIST_SATELLITES, 1_692_140_000, 240_000.0, DemodMode::Raw, "KMA / WMO OSCAR"));
+        out.push(bm_src("Inmarsat STD-C APAC", LIST_SATELLITES, 1_541_450_000, 4_000.0, DemodMode::Usb, "Inmarsat"));
     }
 
     out.push(bm_src("SO-50 SaudiSat-1C FM", LIST_SATELLITES, 436_795_000, 15_000.0, DemodMode::Nfm, "AMSAT / SatNOGS"));
@@ -564,25 +631,35 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
     let primary_pmr_bm: FrequencyBookmark;
     let primary_mesh_bm: FrequencyBookmark;
 
-    if is_north_america {
-        primary_pmr_bm = bm_src("FRS / GMRS Ch 1", LIST_ISM_PMR, 462_562_500, 12_500.0, DemodMode::Nfm, "FCC Part 95");
-        primary_mesh_bm = bm_src("Meshtastic US915 Slot 20", LIST_ISM_PMR, 906_875_000, 240_000.0, DemodMode::Raw, "Meshtastic / FCC 15.247");
-        out.push(bm_src("CB Ch 9 Emergency", LIST_ISM_PMR, 27_065_000, 8_000.0, DemodMode::Am, "FCC Part 95D"));
-        out.push(bm_src("CB Ch 19 Highway", LIST_ISM_PMR, 27_185_000, 8_000.0, DemodMode::Am, "FCC Part 95D"));
-        out.push(bm_src("MURS Ch 1 (151.820)", LIST_ISM_PMR, 151_820_000, 12_500.0, DemodMode::Nfm, "FCC Part 95J"));
-        out.push(bm_src("MURS Ch 4 Blue Dot", LIST_ISM_PMR, 154_570_000, 12_500.0, DemodMode::Nfm, "FCC Part 95J"));
-        out.push(bm_src("MURS Ch 5 Green Dot", LIST_ISM_PMR, 154_600_000, 12_500.0, DemodMode::Nfm, "FCC Part 95J"));
+    if is_americas {
+        primary_pmr_bm = bm_src("FRS / GMRS Ch 1", LIST_ISM_PMR, 462_562_500, 12_500.0, DemodMode::Nfm, "ITU R2 / FCC Part 95");
+        primary_mesh_bm = if cc == "BR" {
+            bm_src("Meshtastic ANZ/BR915", LIST_ISM_PMR, 916_875_000, 240_000.0, DemodMode::Raw, "ANATEL Res. 680")
+        } else {
+            bm_src("Meshtastic US915 Slot 20", LIST_ISM_PMR, 906_875_000, 240_000.0, DemodMode::Raw, "Meshtastic / FCC 15.247")
+        };
+        out.push(bm_src("CB Ch 9 Emergency", LIST_ISM_PMR, 27_065_000, 8_000.0, DemodMode::Am, "ITU / FCC Part 95D"));
+        out.push(bm_src("CB Ch 19 Highway", LIST_ISM_PMR, 27_185_000, 8_000.0, DemodMode::Am, "ITU / FCC Part 95D"));
+        if is_north_america {
+            out.push(bm_src("MURS Ch 1 (151.820)", LIST_ISM_PMR, 151_820_000, 12_500.0, DemodMode::Nfm, "FCC Part 95J"));
+            out.push(bm_src("MURS Ch 4 Blue Dot", LIST_ISM_PMR, 154_570_000, 12_500.0, DemodMode::Nfm, "FCC Part 95J"));
+            out.push(bm_src("MURS Ch 5 Green Dot", LIST_ISM_PMR, 154_600_000, 12_500.0, DemodMode::Nfm, "FCC Part 95J"));
+        }
         out.push(primary_pmr_bm.clone());
-        out.push(bm_src("FRS / GMRS Ch 3", LIST_ISM_PMR, 462_612_500, 12_500.0, DemodMode::Nfm, "FCC Part 95"));
-        out.push(bm_src("FRS / GMRS Ch 16", LIST_ISM_PMR, 462_575_000, 12_500.0, DemodMode::Nfm, "FCC Part 95"));
+        out.push(bm_src("FRS / GMRS Ch 3", LIST_ISM_PMR, 462_612_500, 12_500.0, DemodMode::Nfm, "ITU R2 / FCC Part 95"));
+        out.push(bm_src("FRS / GMRS Ch 16", LIST_ISM_PMR, 462_575_000, 12_500.0, DemodMode::Nfm, "ITU R2 / FCC Part 95"));
         out.push(bm_src("ISM 315 MHz SRD", LIST_ISM_PMR, 315_000_000, 25_000.0, DemodMode::Am, "FCC Part 15"));
         out.push(bm_src("ISM 433.92 MHz SRD", LIST_ISM_PMR, 433_920_000, 25_000.0, DemodMode::Am, "ITU / FCC Part 15"));
         out.push(primary_mesh_bm.clone());
     } else if is_au_nz {
-        primary_pmr_bm = bm_src("UHF CB Ch 40 Highway", LIST_ISM_PMR, 477_400_000, 12_500.0, DemodMode::Nfm, "ACMA CBRS");
-        primary_mesh_bm = bm_src("Meshtastic AU915", LIST_ISM_PMR, 916_875_000, 240_000.0, DemodMode::Raw, "Meshtastic / ACMA LIPD");
-        out.push(bm_src("UHF CB Ch 5 Emergency", LIST_ISM_PMR, 476_525_000, 12_500.0, DemodMode::Nfm, "ACMA CBRS"));
-        out.push(bm_src("UHF CB Ch 11 Calling", LIST_ISM_PMR, 476_675_000, 12_500.0, DemodMode::Nfm, "ACMA CBRS"));
+        primary_pmr_bm = bm_src("UHF CB Ch 40 Highway", LIST_ISM_PMR, 477_400_000, 12_500.0, DemodMode::Nfm, "ACMA / RSM CBRS");
+        primary_mesh_bm = if cc == "NZ" {
+            bm_src("Meshtastic NZ865", LIST_ISM_PMR, 865_375_000, 240_000.0, DemodMode::Raw, "Meshtastic / RSM GURL")
+        } else {
+            bm_src("Meshtastic AU915", LIST_ISM_PMR, 916_875_000, 240_000.0, DemodMode::Raw, "Meshtastic / ACMA LIPD")
+        };
+        out.push(bm_src("UHF CB Ch 5 Emergency", LIST_ISM_PMR, 476_525_000, 12_500.0, DemodMode::Nfm, "ACMA / RSM CBRS"));
+        out.push(bm_src("UHF CB Ch 11 Calling", LIST_ISM_PMR, 476_675_000, 12_500.0, DemodMode::Nfm, "ACMA / RSM CBRS"));
         out.push(primary_pmr_bm.clone());
         out.push(bm_src("LIPD 433.92 MHz", LIST_ISM_PMR, 433_920_000, 25_000.0, DemodMode::Am, "ACMA LIPD"));
         out.push(primary_mesh_bm.clone());
@@ -590,7 +667,43 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
         primary_pmr_bm = bm_src("Specific Low Power JP", LIST_ISM_PMR, 422_200_000, 12_500.0, DemodMode::Nfm, "MIC Japan");
         primary_mesh_bm = bm_src("Meshtastic JP920", LIST_ISM_PMR, 920_600_000, 125_000.0, DemodMode::Raw, "MIC ARIB STD-T108");
         out.push(bm_src("Digital Conv 351 MHz", LIST_ISM_PMR, 351_200_000, 12_500.0, DemodMode::Nfm, "MIC Japan"));
+        out.push(bm_src("ISM 315 MHz SRD", LIST_ISM_PMR, 315_000_000, 25_000.0, DemodMode::Am, "MIC Japan"));
         out.push(primary_pmr_bm.clone());
+        out.push(primary_mesh_bm.clone());
+    } else if is_korea {
+        primary_pmr_bm = bm_src("FRS Korea Ch 1", LIST_ISM_PMR, 448_750_000, 12_500.0, DemodMode::Nfm, "MSIT Korea");
+        primary_mesh_bm = bm_src("Meshtastic KR920", LIST_ISM_PMR, 921_900_000, 125_000.0, DemodMode::Raw, "MSIT KR920");
+        out.push(primary_pmr_bm.clone());
+        out.push(bm_src("FRS Korea Ch 2", LIST_ISM_PMR, 448_762_500, 12_500.0, DemodMode::Nfm, "MSIT Korea"));
+        out.push(bm_src("ISM 433.92 MHz SRD", LIST_ISM_PMR, 433_920_000, 25_000.0, DemodMode::Am, "ITU / MSIT"));
+        out.push(primary_mesh_bm.clone());
+    } else if is_cn_tw_hk {
+        primary_pmr_bm = if cc == "TW" {
+            bm_src("FRS Taiwan Ch 1", LIST_ISM_PMR, 467_512_500, 12_500.0, DemodMode::Nfm, "NCC Taiwan")
+        } else {
+            bm_src("Public Radio Ch 1 (409M)", LIST_ISM_PMR, 409_750_000, 12_500.0, DemodMode::Nfm, "MIIT / OFCA")
+        };
+        primary_mesh_bm = if cc == "CN" {
+            bm_src("Meshtastic CN470", LIST_ISM_PMR, 470_125_000, 240_000.0, DemodMode::Raw, "MIIT SRD")
+        } else {
+            bm_src("Meshtastic TW/AS923", LIST_ISM_PMR, 923_125_000, 240_000.0, DemodMode::Raw, "AS923 ISM")
+        };
+        out.push(primary_pmr_bm.clone());
+        out.push(bm_src("ISM 433.92 MHz SRD", LIST_ISM_PMR, 433_920_000, 25_000.0, DemodMode::Am, "ITU SRD"));
+        out.push(primary_mesh_bm.clone());
+    } else if is_apac {
+        primary_pmr_bm = if cc == "TH" {
+            bm_src("CB 245 MHz Ch 1 (TH)", LIST_ISM_PMR, 245_000_000, 12_500.0, DemodMode::Nfm, "NBTC Thailand")
+        } else {
+            bm_src("PMR446 Ch 1", LIST_ISM_PMR, 446_006_250, 12_500.0, DemodMode::Nfm, "ITU R3 / PMR446")
+        };
+        primary_mesh_bm = if matches!(cc.as_str(), "IN" | "LK") {
+            bm_src("Meshtastic IN865", LIST_ISM_PMR, 865_200_000, 240_000.0, DemodMode::Raw, "WPC India IN865")
+        } else {
+            bm_src("Meshtastic AS923", LIST_ISM_PMR, 923_200_000, 240_000.0, DemodMode::Raw, "ITU R3 AS923")
+        };
+        out.push(primary_pmr_bm.clone());
+        out.push(bm_src("ISM 433.92 MHz SRD", LIST_ISM_PMR, 433_920_000, 25_000.0, DemodMode::Am, "ITU SRD"));
         out.push(primary_mesh_bm.clone());
     } else {
         // Official CEPT ECC/DEC/(15)05 PMR446 & ERC/REC 70-03 SRD
@@ -821,5 +934,78 @@ mod tests {
         let needs_refresh = st.migrate_schema();
         assert!(needs_refresh);
         assert!(!st.lists.contains(&"Amateur & Sat".to_string()));
+    }
+
+    #[test]
+    fn global_regions_select_accurate_band_plans_and_regional_presets() {
+        use crate::freq_manager::BandPlanRegion;
+
+        // 1. Tokyo, Japan -> 76-95 MHz Japan bandplan, JARL APRS 144.660, JP920 Meshtastic, GK-2A
+        let jp = GeoLocationInfo {
+            city: "Tokyo".into(),
+            country_code: "JP".into(),
+            continent_code: "AS".into(),
+            latitude: 35.6762,
+            longitude: 139.6503,
+            fm_stations: vec![LiveFmStation {
+                name: "J-WAVE 81.3 FM (Tokyo)".into(),
+                frequency_mhz: 81.3,
+                source: "RadioBrowser FM".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut st_jp = FrequencyManagerState::default();
+        st_jp.apply_geo_location(&jp);
+        assert_eq!(st_jp.band_plan_region, BandPlanRegion::Japan);
+        assert!(!st_jp.is_central_europe_region());
+        assert!(st_jp.bookmarks.iter().any(|b| b.frequency_hz == 81_300_000));
+        assert!(st_jp.bookmarks.iter().any(|b| b.frequency_hz == 144_660_000));
+        assert!(st_jp.bookmarks.iter().any(|b| b.frequency_hz == 920_600_000));
+
+        // 2. São Paulo, Brazil -> ITU Region 2 bandplan, APRS South America 145.570, GOES-19, QO-100 visible in Brazil!
+        let br = GeoLocationInfo {
+            city: "São Paulo".into(),
+            country_code: "BR".into(),
+            continent_code: "SA".into(),
+            latitude: -23.5505,
+            longitude: -46.6333,
+            ..Default::default()
+        };
+        let mut st_br = FrequencyManagerState::default();
+        st_br.apply_geo_location(&br);
+        assert_eq!(st_br.band_plan_region, BandPlanRegion::ItuR2);
+        assert!(st_br.bookmarks.iter().any(|b| b.frequency_hz == 145_570_000));
+        assert!(st_br.bookmarks.iter().any(|b| b.name.contains("GOES-19")));
+        assert!(st_br.bookmarks.iter().any(|b| b.name.contains("QO-100")));
+        assert!(!st_br.bookmarks.iter().any(|b| b.name.contains("NOAA Weather WX1")));
+
+        // 3. Sydney, Australia -> ITU Region 3 bandplan, ACMA UHF CB 477.400, DAB+ 9A/9B, AU915
+        let au = GeoLocationInfo {
+            city: "Sydney".into(),
+            country_code: "AU".into(),
+            continent_code: "OC".into(),
+            latitude: -33.8688,
+            longitude: 151.2093,
+            ..Default::default()
+        };
+        let mut st_au = FrequencyManagerState::default();
+        st_au.apply_geo_location(&au);
+        assert_eq!(st_au.band_plan_region, BandPlanRegion::ItuR3);
+        assert!(st_au.bookmarks.iter().any(|b| b.frequency_hz == 477_400_000));
+        assert!(st_au.bookmarks.iter().any(|b| b.frequency_hz == 202_928_000));
+
+        // 4. Seoul, South Korea -> KARL APRS 144.620, KR920
+        let kr = GeoLocationInfo {
+            city: "Seoul".into(),
+            country_code: "KR".into(),
+            continent_code: "AS".into(),
+            latitude: 37.5665,
+            longitude: 126.9780,
+            ..Default::default()
+        };
+        let list_kr = build_localized_bookmarks(&kr);
+        assert!(list_kr.iter().any(|b| b.frequency_hz == 144_620_000));
+        assert!(list_kr.iter().any(|b| b.frequency_hz == 921_900_000));
     }
 }

@@ -1540,7 +1540,7 @@ export function js_iso_local_time() {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-// ---------------- Approximate Geolocation & Local RF Context ----------------
+// ---------------- Worldwide Geolocation & Local RF Context ----------------
 
 const TZ_FALLBACKS = {
     'Europe/Bratislava': { city: 'Bratislava', countryCode: 'SK', continentCode: 'EU', latitude: 48.1486, longitude: 17.1077 },
@@ -1551,14 +1551,75 @@ const TZ_FALLBACKS = {
     'Europe/Berlin': { city: 'Berlin', countryCode: 'DE', continentCode: 'EU', latitude: 52.5200, longitude: 13.4050 },
     'Europe/Zurich': { city: 'Zurich', countryCode: 'CH', continentCode: 'EU', latitude: 47.3769, longitude: 8.5417 },
     'Europe/London': { city: 'London', countryCode: 'GB', continentCode: 'EU', latitude: 51.5074, longitude: -0.1278 },
+    'Europe/Dublin': { city: 'Dublin', countryCode: 'IE', continentCode: 'EU', latitude: 53.3498, longitude: -6.2603 },
     'Europe/Paris': { city: 'Paris', countryCode: 'FR', continentCode: 'EU', latitude: 48.8566, longitude: 2.3522 },
+    'Europe/Madrid': { city: 'Madrid', countryCode: 'ES', continentCode: 'EU', latitude: 40.4168, longitude: -3.7038 },
+    'Europe/Lisbon': { city: 'Lisbon', countryCode: 'PT', continentCode: 'EU', latitude: 38.7223, longitude: -9.1393 },
+    'Europe/Rome': { city: 'Rome', countryCode: 'IT', continentCode: 'EU', latitude: 41.9028, longitude: 12.4964 },
+    'Europe/Amsterdam': { city: 'Amsterdam', countryCode: 'NL', continentCode: 'EU', latitude: 52.3676, longitude: 4.9041 },
+    'Europe/Brussels': { city: 'Brussels', countryCode: 'BE', continentCode: 'EU', latitude: 50.8503, longitude: 4.3517 },
+    'Europe/Stockholm': { city: 'Stockholm', countryCode: 'SE', continentCode: 'EU', latitude: 59.3293, longitude: 18.0686 },
+    'Europe/Oslo': { city: 'Oslo', countryCode: 'NO', continentCode: 'EU', latitude: 59.9139, longitude: 10.7522 },
+    'Europe/Helsinki': { city: 'Helsinki', countryCode: 'FI', continentCode: 'EU', latitude: 60.1699, longitude: 24.9384 },
+    'Europe/Copenhagen': { city: 'Copenhagen', countryCode: 'DK', continentCode: 'EU', latitude: 55.6761, longitude: 12.5683 },
+    'Europe/Athens': { city: 'Athens', countryCode: 'GR', continentCode: 'EU', latitude: 37.9838, longitude: 23.7275 },
+    'Europe/Bucharest': { city: 'Bucharest', countryCode: 'RO', continentCode: 'EU', latitude: 44.4268, longitude: 26.1025 },
+    'Europe/Sofia': { city: 'Sofia', countryCode: 'BG', continentCode: 'EU', latitude: 42.6977, longitude: 23.3219 },
+    'Europe/Zagreb': { city: 'Zagreb', countryCode: 'HR', continentCode: 'EU', latitude: 45.8150, longitude: 15.9819 },
+    'Europe/Ljubljana': { city: 'Ljubljana', countryCode: 'SI', continentCode: 'EU', latitude: 46.0569, longitude: 14.5058 },
+    'Europe/Belgrade': { city: 'Belgrade', countryCode: 'RS', continentCode: 'EU', latitude: 44.7866, longitude: 20.4489 },
+    'Europe/Kyiv': { city: 'Kyiv', countryCode: 'UA', continentCode: 'EU', latitude: 50.4501, longitude: 30.5234 },
+    'Europe/Istanbul': { city: 'Istanbul', countryCode: 'TR', continentCode: 'EU', latitude: 41.0082, longitude: 28.9784 },
+    'Atlantic/Reykjavik': { city: 'Reykjavik', countryCode: 'IS', continentCode: 'EU', latitude: 64.1466, longitude: -21.9426 },
     'America/New_York': { city: 'New York', countryCode: 'US', continentCode: 'NA', latitude: 40.7128, longitude: -74.0060 },
     'America/Chicago': { city: 'Chicago', countryCode: 'US', continentCode: 'NA', latitude: 41.8781, longitude: -87.6298 },
+    'America/Denver': { city: 'Denver', countryCode: 'US', continentCode: 'NA', latitude: 39.7392, longitude: -104.9903 },
+    'America/Phoenix': { city: 'Phoenix', countryCode: 'US', continentCode: 'NA', latitude: 33.4484, longitude: -112.0740 },
     'America/Los_Angeles': { city: 'Los Angeles', countryCode: 'US', continentCode: 'NA', latitude: 34.0522, longitude: -118.2437 },
+    'America/Anchorage': { city: 'Anchorage', countryCode: 'US', continentCode: 'NA', latitude: 61.2181, longitude: -149.9003 },
+    'Pacific/Honolulu': { city: 'Honolulu', countryCode: 'US', continentCode: 'OC', latitude: 21.3069, longitude: -157.8583 },
     'America/Toronto': { city: 'Toronto', countryCode: 'CA', continentCode: 'NA', latitude: 43.6532, longitude: -79.3832 },
+    'America/Vancouver': { city: 'Vancouver', countryCode: 'CA', continentCode: 'NA', latitude: 49.2827, longitude: -123.1207 },
+    'America/Mexico_City': { city: 'Mexico City', countryCode: 'MX', continentCode: 'NA', latitude: 19.4326, longitude: -99.1332 },
+    'America/Sao_Paulo': { city: 'São Paulo', countryCode: 'BR', continentCode: 'SA', latitude: -23.5505, longitude: -46.6333 },
+    'America/Argentina/Buenos_Aires': { city: 'Buenos Aires', countryCode: 'AR', continentCode: 'SA', latitude: -34.6037, longitude: -58.3816 },
+    'America/Santiago': { city: 'Santiago', countryCode: 'CL', continentCode: 'SA', latitude: -33.4489, longitude: -70.6693 },
+    'America/Bogota': { city: 'Bogotá', countryCode: 'CO', continentCode: 'SA', latitude: 4.7110, longitude: -74.0721 },
+    'America/Lima': { city: 'Lima', countryCode: 'PE', continentCode: 'SA', latitude: -12.0464, longitude: -77.0428 },
     'Asia/Tokyo': { city: 'Tokyo', countryCode: 'JP', continentCode: 'AS', latitude: 35.6762, longitude: 139.6503 },
+    'Asia/Seoul': { city: 'Seoul', countryCode: 'KR', continentCode: 'AS', latitude: 37.5665, longitude: 126.9780 },
+    'Asia/Taipei': { city: 'Taipei', countryCode: 'TW', continentCode: 'AS', latitude: 25.0330, longitude: 121.5654 },
+    'Asia/Hong_Kong': { city: 'Hong Kong', countryCode: 'HK', continentCode: 'AS', latitude: 22.3193, longitude: 114.1694 },
+    'Asia/Shanghai': { city: 'Shanghai', countryCode: 'CN', continentCode: 'AS', latitude: 31.2304, longitude: 121.4737 },
+    'Asia/Singapore': { city: 'Singapore', countryCode: 'SG', continentCode: 'AS', latitude: 1.3521, longitude: 103.8198 },
+    'Asia/Kuala_Lumpur': { city: 'Kuala Lumpur', countryCode: 'MY', continentCode: 'AS', latitude: 3.1390, longitude: 101.6869 },
+    'Asia/Bangkok': { city: 'Bangkok', countryCode: 'TH', continentCode: 'AS', latitude: 13.7563, longitude: 100.5018 },
+    'Asia/Jakarta': { city: 'Jakarta', countryCode: 'ID', continentCode: 'AS', latitude: -6.2088, longitude: 106.8456 },
+    'Asia/Manila': { city: 'Manila', countryCode: 'PH', continentCode: 'AS', latitude: 14.5995, longitude: 120.9842 },
+    'Asia/Kolkata': { city: 'New Delhi', countryCode: 'IN', continentCode: 'AS', latitude: 28.6139, longitude: 77.2090 },
+    'Asia/Dubai': { city: 'Dubai', countryCode: 'AE', continentCode: 'AS', latitude: 25.2048, longitude: 55.2708 },
+    'Asia/Jerusalem': { city: 'Tel Aviv', countryCode: 'IL', continentCode: 'AS', latitude: 32.0853, longitude: 34.7818 },
+    'Africa/Johannesburg': { city: 'Johannesburg', countryCode: 'ZA', continentCode: 'AF', latitude: -26.2041, longitude: 28.0473 },
+    'Africa/Nairobi': { city: 'Nairobi', countryCode: 'KE', continentCode: 'AF', latitude: -1.2921, longitude: 36.8219 },
+    'Africa/Lagos': { city: 'Lagos', countryCode: 'NG', continentCode: 'AF', latitude: 6.5244, longitude: 3.3792 },
+    'Africa/Cairo': { city: 'Cairo', countryCode: 'EG', continentCode: 'AF', latitude: 30.0444, longitude: 31.2357 },
+    'Africa/Casablanca': { city: 'Casablanca', countryCode: 'MA', continentCode: 'AF', latitude: 33.5731, longitude: -7.5898 },
     'Australia/Sydney': { city: 'Sydney', countryCode: 'AU', continentCode: 'OC', latitude: -33.8688, longitude: 151.2093 },
+    'Australia/Melbourne': { city: 'Melbourne', countryCode: 'AU', continentCode: 'OC', latitude: -37.8136, longitude: 144.9631 },
+    'Australia/Perth': { city: 'Perth', countryCode: 'AU', continentCode: 'OC', latitude: -31.9505, longitude: 115.8605 },
+    'Pacific/Auckland': { city: 'Auckland', countryCode: 'NZ', continentCode: 'OC', latitude: -36.8485, longitude: 174.7633 },
 };
+
+function inferOfflineTimezoneFallback(tz) {
+    if (TZ_FALLBACKS[tz]) return TZ_FALLBACKS[tz];
+    const cityGuess = (tz.split('/').pop() || '').replace(/_/g, ' ');
+    if (tz.startsWith('America/')) return { city: cityGuess, countryCode: 'US', continentCode: 'NA', latitude: 39.8283, longitude: -98.5795 };
+    if (tz.startsWith('Australia/')) return { city: cityGuess, countryCode: 'AU', continentCode: 'OC', latitude: -33.8688, longitude: 151.2093 };
+    if (tz.startsWith('Pacific/')) return { city: cityGuess, countryCode: 'NZ', continentCode: 'OC', latitude: -36.8485, longitude: 174.7633 };
+    if (tz.startsWith('Asia/')) return { city: cityGuess, countryCode: 'SG', continentCode: 'AS', latitude: 1.3521, longitude: 103.8198 };
+    if (tz.startsWith('Africa/')) return { city: cityGuess, countryCode: 'ZA', continentCode: 'AF', latitude: -26.2041, longitude: 28.0473 };
+    return { city: cityGuess, countryCode: 'DE', continentCode: 'EU', latitude: 50.1109, longitude: 8.6821 };
+}
 
 async function fetchWithTimeout(url, opts = {}, timeoutMs = 8000) {
     const ctrl = new AbortController();
@@ -1568,6 +1629,68 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 8000) {
     } finally {
         clearTimeout(timer);
     }
+}
+
+async function maybeResolveBrowserCoords(preferPrecise) {
+    try {
+        if (typeof location !== 'undefined' && location.search) {
+            const sp = new URLSearchParams(location.search);
+            const qlat = parseFloat(sp.get('lat') || '');
+            const qlon = parseFloat(sp.get('lon') || '');
+            if (Number.isFinite(qlat) && Number.isFinite(qlon)) {
+                return {
+                    lat: qlat,
+                    lon: qlon,
+                    cc: (sp.get('cc') || '').trim(),
+                    city: (sp.get('city') || '').trim(),
+                };
+            }
+        }
+    } catch (_) {}
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return null;
+
+    let shouldQueryGps = Boolean(preferPrecise);
+    if (!shouldQueryGps && navigator.permissions && typeof navigator.permissions.query === 'function') {
+        try {
+            const perm = await navigator.permissions.query({ name: 'geolocation' });
+            if (perm && perm.state === 'granted') {
+                shouldQueryGps = true;
+            }
+        } catch (_) {}
+    }
+    if (!shouldQueryGps) return null;
+
+    return await new Promise((resolve) => {
+        let settled = false;
+        const done = (val) => {
+            if (!settled) {
+                settled = true;
+                resolve(val);
+            }
+        };
+        const timer = setTimeout(() => done(null), 3800);
+        try {
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    clearTimeout(timer);
+                    if (pos && pos.coords && Number.isFinite(pos.coords.latitude) && Number.isFinite(pos.coords.longitude)) {
+                        done({ lat: pos.coords.latitude, lon: pos.coords.longitude, cc: '', city: '' });
+                    } else {
+                        done(null);
+                    }
+                },
+                () => {
+                    clearTimeout(timer);
+                    done(null);
+                },
+                { enableHighAccuracy: false, timeout: 3500, maximumAge: 300000 }
+            );
+        } catch (_) {
+            clearTimeout(timer);
+            done(null);
+        }
+    });
 }
 
 export async function js_request_landscape_fullscreen() {
@@ -1585,35 +1708,49 @@ export async function js_request_landscape_fullscreen() {
     }
 }
 
-export async function js_fetch_local_rf_context() {
+export async function js_fetch_local_rf_context(preferPrecise = false) {
+    const coords = await maybeResolveBrowserCoords(preferPrecise);
+    const params = new URLSearchParams();
+    if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lon)) {
+        params.set('lat', coords.lat.toFixed(4));
+        params.set('lon', coords.lon.toFixed(4));
+        if (coords.cc) params.set('cc', coords.cc);
+        if (coords.city) params.set('city', coords.city);
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+
+    const endpoints = [`./api/rf-context${qs}`];
     try {
-        const r = await fetchWithTimeout('./api/rf-context', { headers: { 'Accept': 'application/json' } }, 9500);
-        if (r.ok) {
-            const payload = await r.json();
-            if (payload && typeof payload.latitude === 'number') {
-                tekksdrLog('INF', 'GeoRF', `Loaded verified RF presets for ${payload.city || payload.countryCode} (${(payload.fmStations || []).length} FM, ${(payload.nearbyRepeaters || []).length} repeaters)`);
-                return JSON.stringify(payload);
-            }
+        const host = typeof location !== 'undefined' ? (location.hostname || '') : '';
+        if (host !== 'sdr.om7tek.com') {
+            endpoints.push(`https://sdr.om7tek.com/api/rf-context${qs}`);
         }
-    } catch (e) {
-        tekksdrLog('WRN', 'GeoRF', `Edge RF context unavailable, falling back to timezone ITU/CEPT allocations: ${e?.message || e}`);
+    } catch (_) {}
+
+    for (const ep of endpoints) {
+        try {
+            const r = await fetchWithTimeout(ep, { headers: { 'Accept': 'application/json' }, cache: 'no-store' }, 9500);
+            if (r.ok) {
+                const payload = await r.json();
+                if (payload && typeof payload.latitude === 'number' && payload.countryCode) {
+                    tekksdrLog('INF', 'GeoRF', `Loaded verified RF presets for ${payload.city || payload.countryCode} (${(payload.fmStations || []).length} FM, ${(payload.nearbyRepeaters || []).length} repeaters, ${(payload.nearbyAirports || []).length} airports)`);
+                    return JSON.stringify(payload);
+                }
+            }
+        } catch (e) {
+            tekksdrLog('WRN', 'GeoRF', `RF context endpoint ${ep} unavailable: ${e?.message || e}`);
+        }
     }
 
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    const base = TZ_FALLBACKS[tz] || {
-        city: '',
-        countryCode: 'SK',
-        continentCode: 'EU',
-        latitude: 48.7386,
-        longitude: 19.1477,
-    };
+    const base = inferOfflineTimezoneFallback(tz);
     return JSON.stringify({
         region: '',
         ...base,
         fmStations: [],
         nearbyAirports: [],
         nearbyRepeaters: [],
-        verifiedSources: ['ITU/CEPT'],
+        verifiedSources: ['ITU Bandplan (Offline)'],
         repeaterbookConfigured: false,
     });
 }
@@ -1750,7 +1887,7 @@ export async function js_fetch_local_rf_context() {
         pub fn js_timestamp_tag() -> String;
         pub fn js_iso_local_time() -> String;
         #[wasm_bindgen(catch)]
-        pub async fn js_fetch_local_rf_context() -> Result<JsValue, JsValue>;
+        pub async fn js_fetch_local_rf_context(prefer_precise: bool) -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch)]
         pub async fn js_request_landscape_fullscreen() -> Result<JsValue, JsValue>;
     }

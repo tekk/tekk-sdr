@@ -8,7 +8,7 @@ use crate::colormaps::ColorMap;
 use crate::dsp::demod::{DemodConfig, DemodMode};
 use crate::dsp::fft::FftWindow;
 use crate::dsp::rds::RdsSnapshot;
-use crate::freq_manager::{FrequencyBookmark, ITU_R1_BAND_PLAN};
+use crate::freq_manager::{BandPlanRegion, FrequencyBookmark};
 use crate::theme::{self, AXIS_LEFT_GUTTER};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,6 +218,7 @@ pub fn show_spectrum(
     bookmarks: &[FrequencyBookmark],
     show_bookmarks: bool,
     show_band_plan: bool,
+    band_plan_region: BandPlanRegion,
     rds: Option<&RdsSnapshot>,
     is_mobile: bool,
 ) -> SpectrumActions {
@@ -354,11 +355,11 @@ pub fn show_spectrum(
         f_maj += major_hz;
     }
 
-    // 3. ITU Region 1 Band Plan Strip (SDR++ style)
+    // 3. Regional ITU Band Plan Strip (SDR++ style)
     if show_band_plan && band_rect.height() > 2.0 {
         let clip_band = painter.with_clip_rect(band_rect);
         clip_band.rect_filled(band_rect, CornerRadius::ZERO, Color32::from_rgb(13, 15, 19));
-        for alloc in ITU_R1_BAND_PLAN {
+        for alloc in band_plan_region.allocations() {
             if (alloc.end_hz as f64) < vis_start_hz || (alloc.start_hz as f64) > vis_end_hz {
                 continue;
             }
@@ -1090,6 +1091,7 @@ mod tests {
                     &bookmarks,
                     true,
                     true,
+                    BandPlanRegion::ItuR1,
                     None,
                     false,
                 );
@@ -1134,6 +1136,7 @@ mod tests {
                         &bookmarks,
                         true,
                         true,
+                        BandPlanRegion::ItuR1,
                         None,
                         false,
                     );
@@ -1171,6 +1174,7 @@ mod tests {
                         &bookmarks,
                         true,
                         true,
+                        BandPlanRegion::ItuR1,
                         None,
                         false,
                     );

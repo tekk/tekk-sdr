@@ -215,10 +215,14 @@ impl TekkSdrApp {
             last_rate_instant: now,
         };
 
-        let needs_geo_refresh = app.freq_mgr.migrate_schema();
-        if needs_geo_refresh || app.freq_mgr.detected_location.is_empty() {
-            app.refresh_geo_frequencies(egui_ctx);
-        }
+        let _ = app.freq_mgr.migrate_schema();
+        app.dsp
+            .demod
+            .rds
+            .set_geo_central_eu(app.freq_mgr.is_central_europe_region());
+        // Always refresh verified local RF frequencies on startup so opening TekkSDR anywhere
+        // on Earth loads the user's current local spectrum automatically.
+        app.refresh_geo_frequencies(egui_ctx, false);
 
         app
     }
@@ -322,7 +326,7 @@ impl TekkSdrApp {
         }
     }
 
-    fn refresh_geo_frequencies(&mut self, ctx: &egui::Context) {
+    fn refresh_geo_frequencies(&mut self, ctx: &egui::Context, prefer_precise: bool) {
         if self.freq_mgr.locating_in_progress {
             return;
         }
@@ -332,7 +336,7 @@ impl TekkSdrApp {
             let slot = self.pending_geo_update.clone();
             let ctx_clone = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Ok(val) = js_bridge::js_fetch_local_rf_context().await {
+                if let Ok(val) = js_bridge::js_fetch_local_rf_context(prefer_precise).await {
                     if let Some(json_str) = val.as_string() {
                         if let Ok(info) = serde_json::from_str::<GeoLocationInfo>(&json_str) {
                             *slot.borrow_mut() = Some(info);
@@ -344,7 +348,7 @@ impl TekkSdrApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = ctx;
+            let _ = (ctx, prefer_precise);
             self.freq_mgr.locating_in_progress = false;
         }
     }
@@ -577,6 +581,10 @@ impl TekkSdrApp {
                 geo_info.display_badge()
             );
             self.freq_mgr.apply_geo_location(&geo_info);
+            self.dsp
+                .demod
+                .rds
+                .set_geo_central_eu(self.freq_mgr.is_central_europe_region());
             ctx.request_repaint();
         }
 
@@ -945,7 +953,7 @@ impl TekkSdrApp {
                 self.apply_bookmark(bm);
             }
             if act.refresh_geo_frequencies {
-                self.refresh_geo_frequencies(&ctx);
+                self.refresh_geo_frequencies(&ctx, true);
             }
             if act.start_recording {
                 let rec_sr = match self.recorder.mode {
@@ -1039,6 +1047,7 @@ impl TekkSdrApp {
                     &self.freq_mgr.bookmarks,
                     self.freq_mgr.show_bookmarks_in_spectrum,
                     self.freq_mgr.show_band_plan,
+                    self.freq_mgr.band_plan_region,
                     Some(&self.dsp.demod.rds.snapshot),
                     is_mobile,
                 );

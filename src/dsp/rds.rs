@@ -193,6 +193,8 @@ fn syndrome_of_26bit(word26: u32) -> u16 {
 pub struct RdsDecoder {
     configured_sr: f32,
     charset: RdsCharset,
+    geo_central_eu: bool,
+    detected_station_charset: Option<&'static str>,
 
     // 57 kHz Costas carrier NCO & 2.4 kHz matched LPFs
     nco_phase: f32,
@@ -272,6 +274,8 @@ impl Default for RdsDecoder {
         let mut dec = Self {
             configured_sr: 0.0,
             charset: RdsCharset::Auto,
+            geo_central_eu: false,
+            detected_station_charset: None,
             nco_phase: 0.0,
             nco_freq_rad: 0.0,
             nco_center_rad: 0.0,
@@ -345,6 +349,7 @@ impl RdsDecoder {
         self.pi_confirm = 0;
         self.ecc = None;
         self.language_code = None;
+        self.detected_station_charset = None;
         self.ps_raw = [b' '; 8];
         self.ps_received_mask = 0;
         self.ps_repertoire = [EbuTable::G0; 8];
@@ -368,6 +373,15 @@ impl RdsDecoder {
     pub fn set_charset(&mut self, charset: RdsCharset) {
         if self.charset != charset {
             self.charset = charset;
+            self.refresh_decoded_strings();
+        }
+    }
+
+    /// Supplies the receiver's geographic region hint so stations that omit Group 1A ECC
+    /// still break single-byte CP1250/ISO-8859-2 vs CP1252 ties accurately.
+    pub fn set_geo_central_eu(&mut self, is_central_eu: bool) {
+        if self.geo_central_eu != is_central_eu {
+            self.geo_central_eu = is_central_eu;
             self.refresh_decoded_strings();
         }
     }
@@ -631,19 +645,19 @@ impl RdsDecoder {
     /// tie-breaking between CP1250/ISO-8859-2 and Western CP1252.
     fn is_central_europe_station(&self) -> bool {
         if let Some(lang) = self.language_code {
-            // EN 50067 Annex J: 4=Croatian, 6=Czech, 27=Hungarian, 32=Polish, 34=Romanian, 36=Serbian, 37=Slovak, 38=Slovene
-            if matches!(lang, 4 | 6 | 27 | 32 | 34 | 36 | 37 | 38) {
+            // EN 50067 Annex J: 4=Croatian, 6=Czech, 25=Lithuanian, 26=Latvian, 27=Hungarian, 32=Polish, 34=Romanian, 36=Serbian, 37=Slovak, 38=Slovene
+            if matches!(lang, 4 | 6 | 25 | 26 | 27 | 32 | 34 | 36 | 37 | 38) {
                 return true;
             }
-            // 8=German, 9=English, 10=Spanish, 15=French, 21=Italian, 29=Dutch
-            if matches!(lang, 8 | 9 | 10 | 15 | 21 | 29) {
+            // 7=Danish, 8=German, 9=English, 10=Spanish, 14=Finnish, 15=French, 21=Italian, 29=Dutch, 30=Norwegian, 33=Portuguese, 39=Swedish
+            if matches!(lang, 7 | 8 | 9 | 10 | 14 | 15 | 21 | 29 | 30 | 33 | 39) {
                 return false;
             }
         }
         let pi_cc = self.snapshot.pi.map(|p| ((p >> 12) & 0x0F) as u8).unwrap_or(0);
         match (self.ecc, pi_cc) {
-            // ECC 0xE2: 2=CZ, 3=PL, 5=SK
-            (Some(0xE2), 2 | 3 | 5) => true,
+            // ECC 0xE2: 2=CZ, 3=PL, 5=SK, E=RS
+            (Some(0xE2), 2 | 3 | 5 | 0xE) => true,
             // ECC 0xE0: B=HU
             (Some(0xE0), 0xB) => true,
             // ECC 0xE3: C=HR
@@ -653,9 +667,11 @@ impl RdsDecoder {
             // ECC 0xE1: E=RO
             (Some(0xE1), 0xE) => true,
             (Some(_), _) => false,
-            // Before Group 1A ECC arrives, PI country nibbles 2 (CZ), 3 (PL), 5 (SK), B (HU) default Central EU
+            // Before Group 1A ECC arrives: PI nibbles 2 (CZ), 3 (PL), 5 (SK), B (HU) are Central EU;
+            // nibbles A (Austria ORF), 1/D (Germany), F (France) default Western EU even near borders.
             (None, 2 | 3 | 5 | 0xB) => true,
-            (None, _) => true,
+            (None, 0xA | 0xD | 0x1 | 0xF) => false,
+            (None, _) => self.geo_central_eu,
         }
     }
 
@@ -686,6 +702,13 @@ impl RdsDecoder {
                     (w[3] >> 8) as u8,
                     (w[3] & 0xFF) as u8,
                 ];
+                if seg == 0
+                    && (self.ert_received_mask & 0x0F) == 0x0F
+                    && self.ert_raw[0..4] != raw
+                {
+                    self.ert_raw = [b' '; 128];
+                    self.ert_received_mask = 0;
+                }
                 self.ert_raw[pos..pos + 4].copy_from_slice(&raw);
                 self.ert_received_mask |= 0x0Fu128 << pos;
                 self.refresh_decoded_strings();
@@ -800,7 +823,8 @@ impl RdsDecoder {
                 let target_group = (b & 0x1F) as u8;
                 let aid = w[3];
                 if aid == 0x6552 && target_group >= 4 {
-                    let is_ucs2 = (w[2] & 1) != 0;
+                    // Per IEC 62106-2 / RDS Forum SPB 490 (eRT 0x6552): bit 0 == 1 is UTF-8, bit 0 == 0 is UCS-2
+                    let is_ucs2 = (w[2] & 1) == 0;
                     if self.ert_group_code != Some(target_group) || self.ert_is_ucs2 != is_ucs2 {
                         self.ert_group_code = Some(target_group);
                         self.ert_is_ucs2 = is_ucs2;
@@ -820,6 +844,13 @@ impl RdsDecoder {
                     (w[3] >> 8) as u8,
                     (w[3] & 0xFF) as u8,
                 ];
+                if seg == 0
+                    && (self.lps_received_mask & 0x0F) == 0x0F
+                    && self.lps_raw[0..4] != raw
+                {
+                    self.lps_raw = [b' '; 32];
+                    self.lps_received_mask = 0;
+                }
                 self.lps_raw[pos..pos + 4].copy_from_slice(&raw);
                 self.lps_received_mask |= 0x0Fu32 << pos;
                 self.refresh_decoded_strings();
@@ -848,49 +879,41 @@ impl RdsDecoder {
         let central_eu = self.is_central_europe_station();
         let mut active_enc: &'static str = "";
 
-        if self.ps_received_mask != 0 {
-            let (ps_str, enc) = decode_rds_field(
-                &self.ps_raw,
-                self.ps_received_mask as u128,
-                &self.ps_repertoire,
-                self.charset,
-                central_eu,
-            );
-            self.snapshot.ps = ps_str;
-            if enc != "ASCII" {
-                active_enc = enc;
-            }
-        }
-
-        if self.lps_received_mask != 0 {
-            let (lps_str, _) = decode_rds_field(
-                &self.lps_raw,
-                self.lps_received_mask as u128,
-                &[EbuTable::G0; 32],
-                RdsCharset::Utf8,
-                central_eu,
-            );
-            self.snapshot.long_ps = lps_str.trim_end().to_string();
-            if !self.snapshot.long_ps.is_empty() && active_enc.is_empty() {
-                active_enc = "UTF-8";
-            }
-        }
-
+        // 1. Decode RadioText / eRT FIRST so rich 64/128-byte multi-word context establishes
+        //    the station encoder's character set for 8-byte PS tie-breaking.
         if self.ert_received_mask != 0 {
             let (ert_str, enc) = if self.ert_is_ucs2 {
-                (
-                    decode_ucs2_field(&self.ert_raw, self.ert_received_mask)
-                        .trim_end()
-                        .to_string(),
-                    "UCS-2",
-                )
+                // Safeguard against encoders that leave Group 3A oda_message == 0 while sending UTF-8 eRT:
+                let limit = effective_terminated_len(&self.ert_raw, self.ert_received_mask);
+                let has_bom = (self.ert_received_mask & 0b11) == 0b11
+                    && matches!((self.ert_raw[0], self.ert_raw[1]), (0xFE, 0xFF) | (0xFF, 0xFE));
+                let has_zero_byte = (0..limit)
+                    .any(|i| ((self.ert_received_mask >> i) & 1) != 0 && self.ert_raw[i] == 0);
+                let utf8_probe = if !has_bom && !has_zero_byte && limit >= 2 {
+                    try_decode_utf8_spans(&self.ert_raw, self.ert_received_mask, limit)
+                } else {
+                    None
+                };
+                if let Some((u8s, _)) = utf8_probe.filter(|(s, _)| {
+                    s.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 2
+                }) {
+                    (u8s.trim_end().to_string(), "UTF-8")
+                } else {
+                    (
+                        decode_ucs2_field(&self.ert_raw, self.ert_received_mask)
+                            .trim_end()
+                            .to_string(),
+                        "UCS-2",
+                    )
+                }
             } else {
-                let (s, e) = decode_rds_field(
+                let (s, e) = decode_rds_field_with_hint(
                     &self.ert_raw,
                     self.ert_received_mask,
                     &[EbuTable::G0; 128],
                     RdsCharset::Utf8,
                     central_eu,
+                    None,
                 );
                 (s.trim_end().to_string(), e)
             };
@@ -899,15 +922,58 @@ impl RdsDecoder {
                 active_enc = enc;
             }
         } else if self.rt_received_mask != 0 {
-            let (rt_str, enc) = decode_rds_field(
+            let (rt_str, enc) = decode_rds_field_with_hint(
                 &self.rt_raw,
                 self.rt_received_mask as u128,
                 &self.rt_repertoire,
                 self.charset,
                 central_eu,
+                self.detected_station_charset,
             );
             self.snapshot.radiotext = rt_str.trim_end().to_string();
-            if enc != "ASCII" || active_enc.is_empty() {
+            if enc != "ASCII" {
+                self.detected_station_charset = Some(enc);
+                active_enc = enc;
+            } else if active_enc.is_empty() {
+                active_enc = enc;
+            }
+        }
+
+        // 2. Decode RDS2 Group 15A 32-byte UTF-8 Long PS
+        if self.lps_received_mask != 0 {
+            let (lps_str, _) = decode_rds_field_with_hint(
+                &self.lps_raw,
+                self.lps_received_mask as u128,
+                &[EbuTable::G0; 32],
+                RdsCharset::Utf8,
+                central_eu,
+                None,
+            );
+            self.snapshot.long_ps = lps_str.trim_end().to_string();
+            if !self.snapshot.long_ps.is_empty() && (active_enc.is_empty() || active_enc == "ASCII") {
+                active_enc = "UTF-8";
+            }
+        }
+
+        // 3. Decode 8-byte Group 0A/0B PS with station-level charset hint
+        if self.ps_received_mask != 0 {
+            let (ps_str, enc) = decode_rds_field_with_hint(
+                &self.ps_raw,
+                self.ps_received_mask as u128,
+                &self.ps_repertoire,
+                self.charset,
+                central_eu,
+                self.detected_station_charset,
+            );
+            self.snapshot.ps = ps_str;
+            if enc != "ASCII" {
+                if self.detected_station_charset.is_none() {
+                    self.detected_station_charset = Some(enc);
+                }
+                if active_enc.is_empty() || active_enc == "ASCII" {
+                    active_enc = enc;
+                }
+            } else if active_enc.is_empty() {
                 active_enc = enc;
             }
         }
@@ -1264,10 +1330,36 @@ fn is_latin_consonant(c: char) -> bool {
 fn is_rare_ebu_g0_symbol(c: char) -> bool {
     matches!(
         c,
-        'Þ' | 'þ' | 'ð' | 'Ŋ' | 'ŋ' | 'ŵ' | 'ŷ' | 'Ŧ' | 'ŧ' | 'Ŀ' | 'ŀ' | 'Ĳ' | 'ĳ'
-            | 'β' | '±' | '¹' | '²' | '³' | '¼' | '½' | '¾' | '←' | '↑' | '→' | '↓'
-            | 'ª' | 'º' | '‰'
+        'ǧ' | 'Ǧ' | 'ı' | 'İ' | 'Þ' | 'þ' | 'ð' | 'Ŋ' | 'ŋ' | 'ŵ' | 'ŷ' | 'Ŧ' | 'ŧ' | 'Ŀ'
+            | 'ŀ' | 'Ĳ' | 'ĳ' | 'β' | 'α' | 'π' | 'µ' | '±' | '¹' | '²' | '³' | '¼' | '½'
+            | '¾' | '←' | '↑' | '→' | '↓' | 'ª' | 'º' | '‰'
     )
+}
+
+fn score_raw_byte_table_validity(
+    tag: &str,
+    raw: &[u8],
+    received_mask: u128,
+    limit: usize,
+) -> i32 {
+    let mut penalty = 0i32;
+    for (i, &b) in raw.iter().take(limit).enumerate() {
+        if ((received_mask >> i) & 1) == 0 || b < 0x80 {
+            continue;
+        }
+        match tag {
+            // ISO-8859-2 has no printable characters in C1 control range 0x80..=0x9F
+            "ISO-8859-2" if (0x80..=0x9F).contains(&b) => penalty -= 40,
+            // Windows-1250 undefined holes
+            "CP1250" if matches!(b, 0x81 | 0x83 | 0x88 | 0x90 | 0x98) => penalty -= 40,
+            // Windows-1252 undefined holes
+            "CP1252" if matches!(b, 0x81 | 0x8D | 0x8F | 0x90 | 0x9D) => penalty -= 40,
+            // EBU G0 0xFF is a blank space
+            "EBU" if b == 0xFF => penalty -= 20,
+            _ => {}
+        }
+    }
+    penalty
 }
 
 /// Scores natural European word orthography so `RdsCharset::Auto` cleanly distinguishes standard
@@ -1290,31 +1382,80 @@ fn score_decoded_orthography(s: &str, central_eu: bool, baseline_bonus: i32) -> 
         }
         if !ch.is_alphabetic() {
             if in_word {
-                // Non-letter symbol/arrow/inverted-punctuation inside a word (e.g. `¡ilina`, `→ilina`, `¼udová`)
-                score -= 8;
+                // Non-letter symbol/arrow/inverted-punctuation inside a word (e.g. `¡ilina`, `→ilina`, `¼udová`, `R‘dio`)
+                score -= 10;
             }
             continue;
         }
         if is_rare_ebu_g0_symbol(ch) {
-            score -= 6;
+            score -= 8;
         }
         if central_eu
             && matches!(
                 ch,
-                'Å' | 'å' | 'Æ' | 'æ' | 'Ø' | 'ø' | 'Œ' | 'œ' | 'À' | 'à' | 'Ì' | 'ì' | 'Ò' | 'ò' | 'Ù' | 'ù' | 'Ã' | 'ã' | 'Õ' | 'õ'
+                'Ñ' | 'ñ' | 'Ç' | 'ç' | 'Ş' | 'ş' | 'Å' | 'å' | 'Æ' | 'æ' | 'Ø' | 'ø'
+                    | 'Œ' | 'œ' | 'À' | 'à' | 'È' | 'è' | 'Ì' | 'ì' | 'Ò' | 'ò' | 'Ù' | 'ù'
+                    | 'Ã' | 'ã' | 'Õ' | 'õ'
             )
         {
-            score -= 5;
+            score -= 7;
         }
 
-        // Vowel vs 3-consonant collision check (e.g. `München` vs `Mśnchen`)
-        if is_latin_consonant(prev_c) && is_latin_consonant(ch) && is_latin_consonant(next_c) {
+        // Slovak syllabic 'ŕ'/'ĺ' (EBU 0xFA collides with CP1250/Latin-2/Latin-1 'ú'):
+        // real Slovak 'ŕ'/'ĺ' only occurs strictly between two consonants (`vŕba`, `stĺp`), never word-initially (`ŕdolie` vs `údolie`).
+        if matches!(ch, 'ŕ' | 'ĺ' | 'Ŕ' | 'Ĺ') {
+            if is_latin_consonant(prev_c) && is_latin_consonant(next_c) {
+                score += 2;
+            } else {
+                score -= 10;
+            }
+        }
+
+        // False-EBU 'ź'/'ś'/'ć' (EBU 0xFD='ź' collides with CP1250/Latin-2/Latin-1 'ý'; 0xFC='ś' with 'ü'):
+        // in Slovak/Czech `dobrý`, `nový`, `ťažký`, `každý`, `výlet`, false EBU produces consonant + `ź` not followed by a vowel.
+        // Polish `bądź` (`prev == 'd'`), `późno` (after vowel), and `źródło` (word-initial) remain unpenalized.
+        if matches!(ch, 'ź' | 'Ź')
+            && is_latin_consonant(prev_c)
+            && !matches!(prev_c, 'd' | 'D')
+            && !is_latin_vowel(next_c)
+        {
+            score -= 7;
+        }
+        if matches!(ch, 'ś' | 'ć')
+            && is_latin_consonant(prev_c)
+            && is_latin_consonant(next_c)
+        {
+            score -= 6;
+        }
+
+        // Word-initial 'Ú'/'ú' immediately before another vowel (`Úeský`, `Úas` from CP1250/Latin-2 `0xC8='Č'`)
+        if !prev_c.is_alphabetic() && matches!(ch, 'Ú' | 'ú') && is_latin_vowel(next_c) {
+            score -= 8;
+        }
+
+        // Western-EU / German 'Ö' vs false-EBU 'Ô' (`0xD6` in `"Ö3"`, `"Österreich"`):
+        if !central_eu {
+            if ch == 'Ô' && (next_c.is_ascii_digit() || matches!(next_c, 's' | 'S')) {
+                score -= 5;
+            } else if ch == 'Ö' && (next_c.is_ascii_digit() || matches!(next_c, 's' | 'S')) {
+                score += 2;
+            }
+        }
+
+        // Vowel vs 3-consonant collision check (e.g. `München` vs `Mśnchen`, `dobrý` vs `dobrź`)
+        if !matches!(ch, 'ŕ' | 'ĺ' | 'Ŕ' | 'Ĺ')
+            && is_latin_consonant(prev_c)
+            && is_latin_consonant(ch)
+            && is_latin_consonant(next_c)
+        {
             score -= 4;
         } else if is_latin_consonant(prev_c) && is_latin_vowel(ch) && is_latin_consonant(next_c) {
             score += 2;
+        } else if is_latin_consonant(prev_c) && is_latin_vowel(ch) && !next_c.is_alphabetic() {
+            score += 1;
         }
 
-        // Intra-word case consistency (e.g. rejects `RÅdio`, `bolŹ`, `KULTřRA`)
+        // Intra-word case consistency (e.g. rejects `RÅdio`, `bolŹ`, `KULTřRA`, `ěudová`)
         if prev_c.is_lowercase() && ch.is_uppercase() {
             score -= 8;
         } else if prev_c.is_uppercase() && next_c.is_uppercase() && ch.is_lowercase() {
@@ -1355,6 +1496,17 @@ fn decode_rds_field(
     repertoire: &[EbuTable],
     charset: RdsCharset,
     central_eu: bool,
+) -> (String, &'static str) {
+    decode_rds_field_with_hint(raw, received_mask, repertoire, charset, central_eu, None)
+}
+
+fn decode_rds_field_with_hint(
+    raw: &[u8],
+    received_mask: u128,
+    repertoire: &[EbuTable],
+    charset: RdsCharset,
+    central_eu: bool,
+    preferred_encoding: Option<&'static str>,
 ) -> (String, &'static str) {
     let limit = effective_terminated_len(raw, received_mask);
     if limit == 0 {
@@ -1433,18 +1585,25 @@ fn decode_rds_field(
             let cp1252 = decode_single_byte_table(raw, received_mask, limit, &CP1252_UPPER);
 
             let candidates: [(&str, String, i32); 4] = [
-                ("EBU", ebu, 2),
-                ("CP1250", cp1250, if central_eu { 0 } else { -2 }),
-                ("ISO-8859-2", latin2, if central_eu { 0 } else { -2 }),
-                ("CP1252", cp1252, if central_eu { -2 } else { 0 }),
+                ("EBU", ebu, 1),
+                ("CP1250", cp1250, if central_eu { 1 } else { -2 }),
+                ("ISO-8859-2", latin2, if central_eu { 0 } else { -3 }),
+                ("CP1252", cp1252, if central_eu { -2 } else { 1 }),
             ];
 
             let mut best_tag = "EBU";
             let mut best_str = String::new();
             let mut best_score = i32::MIN;
 
-            for (tag, text, bonus) in candidates {
-                let sc = score_decoded_orthography(&text, central_eu, bonus);
+            for (tag, text, base_bonus) in candidates {
+                let station_bonus = if preferred_encoding == Some(tag) { 4 } else { 0 };
+                let table_validity =
+                    score_raw_byte_table_validity(tag, raw, received_mask, limit);
+                let sc = score_decoded_orthography(
+                    &text,
+                    central_eu,
+                    base_bonus + station_bonus + table_validity,
+                );
                 if sc > best_score {
                     best_score = sc;
                     best_tag = tag;
@@ -1650,5 +1809,95 @@ mod tests {
         dec.refresh_decoded_strings();
         assert_eq!(dec.snapshot.radiotext, "ľuďť");
         assert_eq!(dec.snapshot.detected_encoding, "EBU");
+    }
+
+    #[test]
+    fn rds_auto_disambiguates_hard_slovak_czech_german_and_ert_diacritics() {
+        // Hard CP1250 Slovak/Czech words that previously collided with EBU G0 (`KOÑICE`, `ǧaıkź`, `kaıdź`, `dobrź`, `ŕdolie`, `Úeskź`)
+        let hard_cp1250_cases: &[(&[u8], &str)] = &[
+            (b"KO\x8AICE", "KOŠICE"),
+            (b"Ko\x9Aice", "Košice"),
+            (b"\x9Da\x9Ek\xFD", "ťažký"),
+            (b"ka\x9Ed\xFD", "každý"),
+            (b"dobr\xFD de\xF2", "dobrý deň"),
+            (b"\xFAdolie", "údolie"),
+            (b"\xC8esk\xFD rozhlas", "Český rozhlas"),
+            (b"R\xC1DIO", "RÁDIO"),
+        ];
+        for &(raw, expected) in hard_cp1250_cases {
+            let (decoded, tag) = decode_rds_bytes_with_charset(raw, RdsCharset::Auto, true);
+            assert_eq!(
+                decoded, expected,
+                "failed on CP1250 {expected:?} (got {decoded:?} via {tag})"
+            );
+        }
+
+        // Authentic EBU G0 Slovak `údolie` (0x88='ú') and syllabic `vŕba` (0xFA='ŕ') still decode as EBU!
+        let (ebu_udolie, tag_u) =
+            decode_rds_bytes_with_charset(&[0x88, b'd', b'o', b'l', b'i', b'e'], RdsCharset::Auto, true);
+        assert_eq!(tag_u, "EBU");
+        assert_eq!(ebu_udolie, "údolie");
+
+        let (ebu_vrba, tag_v) =
+            decode_rds_bytes_with_charset(&[b'v', 0xFA, b'b', b'a'], RdsCharset::Auto, true);
+        assert_eq!(tag_v, "EBU");
+        assert_eq!(ebu_vrba, "vŕba");
+
+        // Austrian ORF Ö3 (`PI 0xA203`, no ECC yet, received near Bratislava border where geo_central_eu = true)
+        let mut orf = RdsDecoder::default();
+        orf.set_geo_central_eu(true);
+        orf.snapshot.pi = Some(0xA203);
+        orf.ps_raw = *b"HITR \xD63 ";
+        orf.ps_received_mask = 0xFF;
+        orf.refresh_decoded_strings();
+        assert_eq!(orf.snapshot.ps, "HITR Ö3 ");
+
+        // ODA eRT (0x6552) in Group 3A: bit 0 == 1 means UTF-8, bit 0 == 0 means UCS-2 BE
+        let mut ert_utf8 = RdsDecoder::default();
+        let pi = 0x5201u16;
+        // Group 3A mapping Group 6A (0b0110_0 = 12) to AID 0x6552 with w[2] bit 0 = 1 (UTF-8)
+        ert_utf8.decode_complete_group([pi, (3 << 12) | 12, 0x0001, 0x6552]);
+        let msg = "Rádio Slovensko — ľščťžýáíé\r";
+        let mut padded = [b' '; 64];
+        padded[..msg.len()].copy_from_slice(msg.as_bytes());
+        for seg in 0..12usize {
+            let b = (6 << 12) | (seg as u16);
+            let c = ((padded[seg * 4] as u16) << 8) | (padded[seg * 4 + 1] as u16);
+            let d = ((padded[seg * 4 + 2] as u16) << 8) | (padded[seg * 4 + 3] as u16);
+            ert_utf8.decode_complete_group([pi, b, c, d]);
+        }
+        assert_eq!(ert_utf8.snapshot.radiotext, "Rádio Slovensko — ľščťžýáíé");
+        assert_eq!(ert_utf8.snapshot.detected_encoding, "UTF-8");
+
+        // ODA eRT (0x6552) with bit 0 == 0 (true UCS-2 BE)
+        let mut ert_ucs2 = RdsDecoder::default();
+        ert_ucs2.decode_complete_group([pi, (3 << 12) | 12, 0x0000, 0x6552]);
+        let ucs2_chars: Vec<u16> = "Žilina ČRo\r".encode_utf16().collect();
+        let mut ucs2_bytes = [0u8; 24];
+        for (i, &u) in ucs2_chars.iter().enumerate() {
+            let be = u.to_be_bytes();
+            ucs2_bytes[i * 2] = be[0];
+            ucs2_bytes[i * 2 + 1] = be[1];
+        }
+        for seg in 0..6usize {
+            let b = (6 << 12) | (seg as u16);
+            let c = ((ucs2_bytes[seg * 4] as u16) << 8) | (ucs2_bytes[seg * 4 + 1] as u16);
+            let d = ((ucs2_bytes[seg * 4 + 2] as u16) << 8) | (ucs2_bytes[seg * 4 + 3] as u16);
+            ert_ucs2.decode_complete_group([pi, b, c, d]);
+        }
+        assert_eq!(ert_ucs2.snapshot.radiotext, "Žilina ČRo");
+        assert_eq!(ert_ucs2.snapshot.detected_encoding, "UCS-2");
+
+        // RDS2 Group 15A UTF-8 Long PS (`display_ps()` returns full diacritic station name)
+        let mut lps_dec = RdsDecoder::default();
+        let lps_msg = "Rádio Regina Stred\r         ";
+        let lps_b = lps_msg.as_bytes();
+        for seg in 0..7usize {
+            let b = (15 << 12) | (seg as u16);
+            let c = ((lps_b[seg * 4] as u16) << 8) | (lps_b[seg * 4 + 1] as u16);
+            let d = ((lps_b[seg * 4 + 2] as u16) << 8) | (lps_b[seg * 4 + 3] as u16);
+            lps_dec.decode_complete_group([pi, b, c, d]);
+        }
+        assert_eq!(lps_dec.snapshot.display_ps(), "Rádio Regina Stred");
     }
 }

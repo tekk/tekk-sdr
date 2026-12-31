@@ -1,57 +1,145 @@
 // Cloudflare Pages Advanced Mode Worker for TekkSDR
 // Endpoints:
-//   - /api/rf-context & /demo/api/rf-context: Unified edge-cached verified RF directory
-//     * FM Broadcast: FMLIST / FM-DX national regulator database (maps.fmdx.org/api/?itu=...)
+//   - /api/rf-context & /demo/api/rf-context: Unified edge-cached verified worldwide RF directory
+//     * FM Broadcast: FMLIST / FM-DX national regulator database (maps.fmdx.org/api/?itu=..., all 181 ITU codes)
+//       + Radio-Browser FM frequency fallback for countries not in FMLIST (JP, KR, ZA, SG, MY, ID, KE, NG, etc.)
 //     * Amateur Repeaters: Official RepeaterBook API (when REPEATERBOOK_API_TOKEN is set),
 //       Official Slovak Amateur Radio Union SZR (hamradio.sk), and HearHam global directory
-//     * Aviation: OpenStreetMap ICAO aerodromes + OurAirports verified airport-frequencies.csv
+//     * Aviation & Reverse Geo: Bundled OurAirports global VHF index (/assets/ourairports-vhf.tsv, 237 countries)
 //   - /api/repeaters & /demo/api/repeaters: Backward-compatible nearby repeater endpoint
 
-const USER_AGENT = "TekkSDR/0.2.6 (+https://sdr.om7tek.com)";
+const USER_AGENT = "TekkSDR/0.2.7 (+https://sdr.om7tek.com)";
 const HEARHAM_URL = "https://hearham.com/api/repeaters/v1";
 const SZR_REPEATERS_URL = "https://hamradio.sk/prevadzka/om-prevadzace/";
-const OURAIRPORTS_FREQ_URL = "https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv";
 const FMDX_API_BASE = "https://maps.fmdx.org/api/";
+const RADIO_BROWSER_BASES = [
+  "https://de1.api.radio-browser.info",
+  "https://fi1.api.radio-browser.info",
+];
 
-// ISO-3166-1 alpha-2 -> ITU country code used by FMLIST / maps.fmdx.org
+// Complete ISO-3166-1 alpha-2 -> exact ITU code used by FMLIST / maps.fmdx.org (all 181 supported codes)
 const ISO2_TO_ITU = {
-  SK: "SVK", CZ: "CZE", AT: "AUT", HU: "HNG", PL: "POL", UA: "UKR",
-  DE: "D", CH: "SUI", LI: "LIE", FR: "F", MC: "MCO", GB: "G", IE: "IRL",
-  IT: "I", SM: "SMR", VA: "CVA", ES: "E", PT: "POR", AD: "AND",
-  NL: "HOL", BE: "BEL", LU: "LUX", DK: "DNK", SE: "S", NO: "NOR",
-  FI: "FIN", IS: "ISL", EE: "EST", LV: "LVA", LT: "LTU",
-  SI: "SVN", HR: "HRV", BA: "BIH", RS: "SRB", ME: "MNE", MK: "MKD",
-  AL: "ALB", GR: "GRC", BG: "BUL", RO: "ROU", MD: "MDA", CY: "CYP",
-  MT: "MLT", TR: "TUR",
-  US: "USA", CA: "CAN", MX: "MEX", BR: "B", AR: "ARG", CL: "CHL",
-  CO: "CLM", PE: "PRU", UY: "URG", VE: "VEN",
-  AU: "AUS", NZ: "NZL", CN: "CHN", TW: "TWN", HK: "HKG",
-  TH: "THA", VN: "VTN", PH: "RP", IN: "IND", AE: "UAE", IL: "ISR",
-  EG: "EGY", ZA: "AFS", MA: "MRC", TN: "TUN", DZ: "ALG",
+  AW: "ABW", AF: "AFG", AI: "AIA", AL: "ALB", DZ: "ALG", AD: "AND", AR: "ARG",
+  AM: "ARM", SA: "ARS", AG: "ATG", AU: "AUS", AT: "AUT", AZ: "AZE", BR: "B",
+  BS: "BAH", BE: "BEL", BM: "BER", BQ: "BES", BD: "BGD", BH: "BHR", BA: "BIH",
+  BL: "BLM", BY: "BLR", BZ: "BLZ", BO: "BOL", BB: "BRB", BT: "BTN", BG: "BUL",
+  CA: "CAN", CL: "CHL", CN: "CHN", CK: "CKH", CO: "CLM", LK: "CLN", CR: "CTR",
+  CU: "CUB", CW: "CUW", VA: "CVA", KY: "CYM", CY: "CYP", CZ: "CZE", DE: "D",
+  DM: "DMA", DK: "DNK", DO: "DOM", ES: "E", EG: "EGY", EC: "EQA", EE: "EST",
+  FR: "F", FI: "FIN", FJ: "FJI", FK: "FLK", FO: "FRO", FM: "FSM", GB: "G",
+  GE: "GEO", GI: "GIB", GP: "GLP", GR: "GRC", GD: "GRD", GL: "GRL", GT: "GTM",
+  GF: "GUF", GU: "GUM", GY: "GUY", HK: "HKG", HN: "HND", HU: "HNG", NL: "HOL",
+  HR: "HRV", HT: "HTI", IT: "I", IN: "IND", IE: "IRL", IR: "IRN", IQ: "IRQ",
+  IS: "ISL", IL: "ISR", JM: "JMC", JO: "JOR", KZ: "KAZ", KG: "KGZ", KI: "KIR",
+  KN: "KNA", KW: "KWT", LA: "LAO", LB: "LBN", LY: "LBY", LC: "LCA", LI: "LIE",
+  LT: "LTU", LU: "LUX", LV: "LVA", MO: "MAC", MF: "MAF", MC: "MCO", MD: "MDA",
+  MX: "MEX", MH: "MHL", MK: "MKD", ML: "MLI", MT: "MLT", ME: "MNE", MN: "MNG",
+  MP: "MRA", MA: "MRC", MU: "MRT", MS: "MSR", MR: "MTN", MM: "MYA", NI: "NCG",
+  NC: "NCL", NF: "NFK", NU: "NIU", NO: "NOR", NP: "NPL", NR: "NRU", NZ: "NZL",
+  PF: "OCE", OM: "OMA", PK: "PAK", PW: "PLW", PG: "PNG", PA: "PNR", PL: "POL",
+  PT: "POR", PY: "PRG", PE: "PRU", PS: "PSE", PR: "PTR", QA: "QAT", XK: "RKS",
+  RO: "ROU", PH: "RP", RU: "RUS", SE: "S", SB: "SLM", SV: "SLV", SX: "SXM",
+  WS: "SMO", SM: "SMR", PM: "SPM", RS: "SRB", CH: "SUI", SR: "SUR", SK: "SVK",
+  SI: "SVN", SY: "SYR", TC: "TCA", TD: "TCD", TH: "THA", TJ: "TJK", TM: "TKM",
+  TK: "TOK", TO: "TON", TT: "TRD", TN: "TUN", TR: "TUR", TV: "TUV", TW: "TWN",
+  AE: "UAE", UA: "UKR", UY: "URG", US: "USA", UZ: "UZB", VC: "VCT", VE: "VEN",
+  VI: "VIR", VG: "VRG", VN: "VTN", VU: "VUT", WF: "WAL",
 };
 
-// Cross-border ITU neighbors for accurate VHF FM reception near national borders
+function resolvePrimaryItu(countryCode, regionCode, lat, lon) {
+  const cc = String(countryCode || "").toUpperCase();
+  const reg = String(regionCode || "").toUpperCase();
+  if (cc === "US") {
+    if (reg === "AK" || reg === "ALASKA" || (lat >= 51.0 && lon <= -129.0)) return "ALS";
+    if (reg === "HI" || reg === "HAWAII" || (lat >= 18.5 && lat <= 23.0 && lon <= -154.0)) return "HWA";
+    return "USA";
+  }
+  if (cc === "ES" && (reg === "CN" || (lat < 30.0 && lon < -13.0))) return "CNR";
+  if (cc === "PT") {
+    if (lon < -20.0) return "AZR";
+    if (lat < 34.0 && lon < -15.0) return "MDR";
+  }
+  if (cc === "CL" && lon < -105.0) return "PAQ";
+  if (cc === "AU" && lon > 158.0 && lat > -32.5 && lat < -31.0) return "LHW";
+  return ISO2_TO_ITU[cc] || null;
+}
+
+// Worldwide cross-border ITU neighbors for VHF FM reception near national borders
 const ITU_NEIGHBORS = {
-  SVK: ["AUT", "CZE", "HNG", "POL"],
+  SVK: ["AUT", "CZE", "HNG", "POL", "UKR"],
   CZE: ["SVK", "AUT", "D", "POL"],
   AUT: ["SVK", "CZE", "HNG", "SVN", "I", "SUI", "D"],
-  HNG: ["SVK", "AUT", "SVN", "HRV", "SRB", "ROU"],
-  POL: ["SVK", "CZE", "D", "LTU"],
-  SUI: ["D", "F", "I", "AUT"],
+  HNG: ["SVK", "AUT", "SVN", "HRV", "SRB", "ROU", "UKR"],
+  POL: ["SVK", "CZE", "D", "LTU", "BLR", "UKR"],
+  D: ["AUT", "SUI", "F", "LUX", "BEL", "HOL", "DNK", "POL", "CZE"],
+  SUI: ["D", "F", "I", "AUT", "LIE"],
+  F: ["BEL", "LUX", "D", "SUI", "I", "E", "AND", "MCO", "G"],
+  I: ["F", "SUI", "AUT", "SVN", "SMR", "CVA"],
+  E: ["POR", "F", "AND", "GIB", "MRC"],
+  POR: ["E"],
   HOL: ["BEL", "D"],
   BEL: ["HOL", "F", "D", "LUX"],
+  LUX: ["BEL", "F", "D"],
+  G: ["IRL", "F"],
+  IRL: ["G"],
+  DNK: ["D", "S", "NOR"],
+  S: ["NOR", "FIN", "DNK"],
+  NOR: ["S", "FIN", "RUS"],
+  FIN: ["S", "NOR", "EST", "RUS"],
+  EST: ["LVA", "FIN", "RUS"],
+  LVA: ["EST", "LTU", "BLR", "RUS"],
+  LTU: ["LVA", "POL", "BLR"],
+  SVN: ["AUT", "I", "HRV", "HNG"],
+  HRV: ["SVN", "HNG", "SRB", "BIH", "MNE"],
+  BIH: ["HRV", "SRB", "MNE"],
+  SRB: ["HNG", "ROU", "BUL", "MKD", "RKS", "MNE", "BIH", "HRV"],
+  ROU: ["HNG", "UKR", "MDA", "BUL", "SRB"],
+  BUL: ["ROU", "SRB", "MKD", "GRC", "TUR"],
+  GRC: ["ALB", "MKD", "BUL", "TUR"],
+  TUR: ["GRC", "BUL", "GEO", "ARM", "AZE", "SYR", "IRQ"],
+  UKR: ["POL", "SVK", "HNG", "ROU", "MDA", "BLR"],
+  USA: ["CAN", "MEX"],
+  CAN: ["USA", "ALS"],
+  ALS: ["CAN"],
+  MEX: ["USA", "GTM", "BLZ"],
+  GTM: ["MEX", "BLZ", "SLV", "HND"],
+  CTR: ["NCG", "PNR"],
+  CLM: ["VEN", "EQA", "PRU", "B", "PNR"],
+  VEN: ["CLM", "B", "GUY"],
+  B: ["ARG", "URG", "PRG", "BOL", "PRU", "CLM", "VEN"],
+  ARG: ["CHL", "URG", "B", "PRG", "BOL"],
+  CHL: ["ARG", "PRU", "BOL"],
+  URG: ["ARG", "B"],
+  PRU: ["EQA", "CLM", "B", "BOL", "CHL"],
+  ISR: ["JOR", "LBN", "EGY", "PSE"],
+  UAE: ["OMA", "ARS", "QAT"],
+  IND: ["PAK", "NPL", "BGD", "BTN", "CLN"],
+  THA: ["LAO", "MYA"],
+  CHN: ["HKG", "MAC", "MNG", "VTN", "LAO"],
+  HKG: ["CHN", "MAC"],
 };
 
 // ISO-3166-1 alpha-2 -> RepeaterBook country name
 const ISO2_TO_RB_COUNTRY = {
   SK: "Slovakia", CZ: "Czech Republic", AT: "Austria", HU: "Hungary",
-  PL: "Poland", DE: "Germany", CH: "Switzerland", FR: "France",
-  GB: "United Kingdom", IE: "Ireland", IT: "Italy", ES: "Spain",
-  PT: "Portugal", NL: "Netherlands", BE: "Belgium", LU: "Luxembourg",
-  DK: "Denmark", SE: "Sweden", NO: "Norway", FI: "Finland",
-  SI: "Slovenia", HR: "Croatia", RO: "Romania", BG: "Bulgaria",
-  GR: "Greece", UA: "Ukraine", US: "United States", CA: "Canada",
-  MX: "Mexico", AU: "Australia", NZ: "New Zealand", JP: "Japan",
+  PL: "Poland", DE: "Germany", CH: "Switzerland", LI: "Liechtenstein",
+  FR: "France", GB: "United Kingdom", IE: "Ireland", IT: "Italy",
+  ES: "Spain", PT: "Portugal", NL: "Netherlands", BE: "Belgium",
+  LU: "Luxembourg", DK: "Denmark", SE: "Sweden", NO: "Norway",
+  FI: "Finland", IS: "Iceland", EE: "Estonia", LV: "Latvia",
+  LT: "Lithuania", SI: "Slovenia", HR: "Croatia", BA: "Bosnia and Herzegovina",
+  RS: "Serbia", ME: "Montenegro", MK: "North Macedonia", AL: "Albania",
+  RO: "Romania", BG: "Bulgaria", GR: "Greece", CY: "Cyprus",
+  MT: "Malta", TR: "Turkey", UA: "Ukraine",
+  US: "United States", CA: "Canada", MX: "Mexico", CR: "Costa Rica",
+  PA: "Panama", DO: "Dominican Republic", PR: "Puerto Rico",
+  BR: "Brazil", AR: "Argentina", CL: "Chile", CO: "Colombia",
+  PE: "Peru", UY: "Uruguay", VE: "Venezuela", EC: "Ecuador",
+  AU: "Australia", NZ: "New Zealand", JP: "Japan", KR: "South Korea",
+  TW: "Taiwan", HK: "Hong Kong", SG: "Singapore", MY: "Malaysia",
+  TH: "Thailand", PH: "Philippines", ID: "Indonesia", IN: "India",
+  IL: "Israel", AE: "United Arab Emirates", SA: "Saudi Arabia",
+  ZA: "South Africa", KE: "Kenya", NA: "Namibia", MA: "Morocco",
 };
 
 function haversineKm(lat1, lon1, lat2, lon2) {
@@ -99,10 +187,130 @@ async function cachedTextFetch(url, ttlSec, headers, ctx, timeoutMs = 6500) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Verified FM Broadcast Transmitters (FMLIST / FM-DX national regulator DB)
+// Global OurAirports VHF & Geolocation Index (9,593 airports, 237 countries)
 // ---------------------------------------------------------------------------
-async function fetchVerifiedFmStations(lat, lon, countryCode, ctx) {
-  const primaryItu = ISO2_TO_ITU[countryCode];
+let _AIRPORTS_INDEX = null;
+
+async function loadAirportsIndex(request, env) {
+  if (_AIRPORTS_INDEX) return _AIRPORTS_INDEX;
+  try {
+    const assetUrl = new URL("/assets/ourairports-vhf.tsv", request.url);
+    const resp = await env.ASSETS.fetch(new Request(assetUrl));
+    if (!resp.ok) return null;
+    const txt = await resp.text();
+    const rows = [];
+    let pos = 0;
+    while (pos < txt.length) {
+      let next = txt.indexOf("\n", pos);
+      if (next < 0) next = txt.length;
+      const line = txt.slice(pos, next);
+      pos = next + 1;
+      if (!line) continue;
+      const p = line.split("\t");
+      if (p.length < 8) continue;
+      const lat = parseFloat(p[1]);
+      const lon = parseFloat(p[2]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      rows.push({
+        icao: p[0],
+        lat,
+        lon,
+        cc: p[3],
+        cont: p[4],
+        reg: p[5],
+        city: p[6],
+        name: p[7],
+        freqsRaw: p[8] || "",
+      });
+    }
+    if (rows.length > 0) {
+      _AIRPORTS_INDEX = rows;
+    }
+    return _AIRPORTS_INDEX;
+  } catch {
+    return null;
+  }
+}
+
+function reverseResolveGeoFromIndex(index, lat, lon) {
+  if (!index || index.length === 0) return null;
+  let best = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < index.length; i++) {
+    const r = index[i];
+    if (Math.abs(r.lat - lat) > 12.0) continue;
+    const d = haversineKm(lat, lon, r.lat, r.lon);
+    if (d < bestDist) {
+      bestDist = d;
+      best = r;
+    }
+  }
+  if (!best) {
+    for (let i = 0; i < index.length; i++) {
+      const r = index[i];
+      const d = haversineKm(lat, lon, r.lat, r.lon);
+      if (d < bestDist) {
+        bestDist = d;
+        best = r;
+      }
+    }
+  }
+  if (!best) return null;
+  return {
+    countryCode: best.cc,
+    continentCode: best.cont,
+    region: best.reg,
+    city: bestDist <= 120.0 ? best.city || best.name : "",
+    distanceKm: bestDist,
+  };
+}
+
+function lookupNearbyAirportsFromIndex(index, lat, lon) {
+  if (!index || index.length === 0) return [];
+  const near = [];
+  for (let i = 0; i < index.length; i++) {
+    const r = index[i];
+    if (!r.freqsRaw || Math.abs(r.lat - lat) > 1.6) continue;
+    const dist = haversineKm(lat, lon, r.lat, r.lon);
+    if (dist <= 160.0) {
+      near.push({ r, dist: Math.round(dist * 10) / 10 });
+    }
+  }
+  near.sort((a, b) => a.dist - b.dist);
+
+  const rank = { TWR: 0, INFO: 1, AFIS: 1, CTAF: 1, APP: 2, RAD: 3, ATIS: 4, DEP: 5, GND: 6, CNTR: 7, FSS: 8 };
+  const out = [];
+  for (const { r, dist } of near.slice(0, 10)) {
+    const pairs = r.freqsRaw.split(";");
+    for (const pair of pairs) {
+      const sep = pair.indexOf(":");
+      if (sep <= 0) continue;
+      const ftype = pair.slice(0, sep);
+      const mhz = parseFloat(pair.slice(sep + 1));
+      if (Number.isFinite(mhz) && mhz >= 118.0 && mhz <= 137.0) {
+        out.push({
+          icao: r.icao,
+          airportName: r.name,
+          freqType: ftype,
+          description: `${r.name} ${ftype}`,
+          frequencyMhz: Math.round(mhz * 1000) / 1000,
+          distanceKm: dist,
+          source: "OurAirports",
+        });
+      }
+    }
+  }
+  out.sort(
+    (a, b) => a.distanceKm - b.distanceKm || (rank[a.freqType] ?? 9) - (rank[b.freqType] ?? 9)
+  );
+  return out.slice(0, 16);
+}
+
+// ---------------------------------------------------------------------------
+// 1. Verified FM Broadcast Transmitters (FMLIST/FMDX + Radio-Browser fallback)
+// ---------------------------------------------------------------------------
+async function fetchFmdxStations(lat, lon, countryCode, regionCode, ctx) {
+  const primaryItu = resolvePrimaryItu(countryCode, regionCode, lat, lon);
   if (!primaryItu) return [];
 
   const itus = [primaryItu, ...(ITU_NEIGHBORS[primaryItu] || []).slice(0, 3)];
@@ -124,40 +332,49 @@ async function fetchVerifiedFmStations(lat, lon, countryCode, ctx) {
     })
   );
 
-  const candidates = [];
-  for (const data of payloads) {
-    if (!data || !data.locations) continue;
-    for (const loc of Object.values(data.locations)) {
-      const sLat = parseFloat(loc.lat);
-      const sLon = parseFloat(loc.lon);
-      if (!Number.isFinite(sLat) || !Number.isFinite(sLon)) continue;
-      const distKm = haversineKm(lat, lon, sLat, sLon);
-      if (distKm > 75.0) continue;
+  const collectWithin = (highKm, medKm, lowKm) => {
+    const candidates = [];
+    for (const data of payloads) {
+      if (!data || !data.locations) continue;
+      for (const loc of Object.values(data.locations)) {
+        const sLat = parseFloat(loc.lat);
+        const sLon = parseFloat(loc.lon);
+        if (!Number.isFinite(sLat) || !Number.isFinite(sLon)) continue;
+        if (Math.abs(sLat - lat) > 1.5) continue;
+        const distKm = haversineKm(lat, lon, sLat, sLon);
+        if (distKm > highKm) continue;
 
-      const siteName = String(loc.name || "").trim();
-      for (const st of loc.stations || []) {
-        const freqMhz = Number(st.freq);
-        const stName = String(st.station || "").trim();
-        if (!stName || !Number.isFinite(freqMhz) || freqMhz < 65.0 || freqMhz > 108.0) continue;
-        const erpKw = Math.max(0, Number(st.erp) || 0);
-        // Realistic reception range filter: low-power city fillers (<0.3 kW) within 28 km, high-power (10+ kW) up to 75 km
-        const maxRangeKm = erpKw >= 10 ? 75.0 : erpKw >= 1 ? 50.0 : 28.0;
-        if (distKm > maxRangeKm) continue;
+        const siteName = String(loc.name || "").trim();
+        for (const st of loc.stations || []) {
+          const freqMhz = Number(st.freq);
+          const stName = String(st.station || "").trim();
+          if (!stName || !Number.isFinite(freqMhz) || freqMhz < 65.0 || freqMhz > 108.0) continue;
+          const erpKw = Math.max(0, Number(st.erp) || 0);
+          const maxRangeKm = erpKw >= 10 ? highKm : erpKw >= 1 ? medKm : lowKm;
+          if (distKm > maxRangeKm) continue;
 
-        const score = Math.max(erpKw, 0.05) / Math.pow(Math.max(distKm, 1.2), 1.55);
-        candidates.push({
-          name: siteName ? `${stName} (${siteName})` : stName,
-          station: stName,
-          site: siteName,
-          frequencyMhz: Math.round(freqMhz * 1000) / 1000,
-          erpKw: Math.round(erpKw * 100) / 100,
-          pi: String(st.pi || "").trim().toUpperCase(),
-          distanceKm: Math.round(distKm * 10) / 10,
-          source: "FMLIST/FMDX",
-          _score: score,
-        });
+          const score = Math.max(erpKw, 0.05) / Math.pow(Math.max(distKm, 1.2), 1.55);
+          candidates.push({
+            name: siteName ? `${stName} (${siteName})` : stName,
+            station: stName,
+            site: siteName,
+            frequencyMhz: Math.round(freqMhz * 1000) / 1000,
+            erpKw: Math.round(erpKw * 100) / 100,
+            pi: String(st.pi || "").trim().toUpperCase(),
+            distanceKm: Math.round(distKm * 10) / 10,
+            source: "FMLIST/FMDX",
+            _score: score,
+          });
+        }
       }
     }
+    return candidates;
+  };
+
+  let candidates = collectWithin(78.0, 52.0, 30.0);
+  // In sparser rural regions, widen reception radius for medium/high-power regional transmitters
+  if (candidates.length < 5) {
+    candidates = collectWithin(135.0, 95.0, 55.0);
   }
 
   candidates.sort((a, b) => b._score - a._score);
@@ -171,6 +388,111 @@ async function fetchVerifiedFmStations(lat, lon, countryCode, ctx) {
   }
   picked.sort((a, b) => a.frequencyMhz - b.frequencyMhz);
   return picked;
+}
+
+async function fetchRadioBrowserFmStations(lat, lon, countryCode, city, region, ctx) {
+  const cc = String(countryCode || "").trim().toUpperCase();
+  if (cc.length !== 2) return [];
+
+  let txt = null;
+  for (const base of RADIO_BROWSER_BASES) {
+    const qUrl = `${base}/json/stations/search?countrycode=${encodeURIComponent(cc)}&limit=200&order=clickcount&reverse=true&hidebroken=true`;
+    txt = await cachedTextFetch(qUrl, 43200, { Accept: "application/json" }, ctx, 5500);
+    if (txt) break;
+  }
+  if (!txt) return [];
+
+  let rows = [];
+  try {
+    rows = JSON.parse(txt);
+    if (!Array.isArray(rows)) return [];
+  } catch {
+    return [];
+  }
+
+  const loMhz = cc === "JP" ? 76.0 : ["RU", "BY", "UA", "MD"].includes(cc) ? 65.8 : 87.5;
+  const hiMhz = cc === "JP" ? 95.0 : 108.0;
+  const cityLower = String(city || "").trim().toLowerCase();
+  const regLower = String(region || "").trim().toLowerCase();
+  const freqRe = /(?:^|[^\d.])(\d{2,3}\.\d{1,2})(?:\s*(?:MHz|FM))?(?![\d.])/gi;
+
+  const candidates = [];
+  for (const r of rows) {
+    const name = String(r.name || "").replace(/\s+/g, " ").trim();
+    const tags = String(r.tags || "").trim();
+    const state = String(r.state || "").trim();
+    if (!name) continue;
+
+    const hay = `${name} ${tags}`;
+    const hayLower = hay.toLowerCase();
+    freqRe.lastIndex = 0;
+    let matchedFreq = null;
+    let m;
+    while ((m = freqRe.exec(hay)) !== null) {
+      const val = parseFloat(m[1]);
+      if (!Number.isFinite(val) || val < loMhz || val > hiMhz) continue;
+      const frac = (m[1].split(".")[1] || "");
+      if (frac.length === 2 && frac[1] !== "0" && frac[1] !== "5" && !hayLower.includes("mhz") && !hayLower.includes("fm")) {
+        continue;
+      }
+      matchedFreq = Math.round(val * 100) / 100;
+      break;
+    }
+    if (matchedFreq === null) continue;
+
+    let distKm = 0;
+    const gLat = parseFloat(r.geo_lat);
+    const gLon = parseFloat(r.geo_long);
+    if (Number.isFinite(gLat) && Number.isFinite(gLon) && (Math.abs(gLat) > 0.01 || Math.abs(gLon) > 0.01)) {
+      distKm = Math.round(haversineKm(lat, lon, gLat, gLon) * 10) / 10;
+      if (distKm > 150.0) continue;
+    }
+
+    let score = (Number(r.clickcount) || 0) + 10;
+    const locBlob = `${hayLower} ${state.toLowerCase()}`;
+    if (distKm > 0 && distKm <= 65.0) {
+      score += 80000 - distKm * 400;
+    } else if (cityLower.length >= 2 && locBlob.includes(cityLower)) {
+      score += 55000;
+    } else if (regLower.length >= 3 && locBlob.includes(regLower)) {
+      score += 22000;
+    } else if (state && cityLower.length >= 3 && !state.toLowerCase().includes(cityLower)) {
+      score -= 1500;
+    }
+
+    candidates.push({
+      name: state && !name.toLowerCase().includes(state.toLowerCase()) ? `${name} (${state})` : name,
+      station: name,
+      site: state,
+      frequencyMhz: matchedFreq,
+      erpKw: 0,
+      pi: "",
+      distanceKm: distKm,
+      source: "RadioBrowser FM",
+      _score: score,
+    });
+  }
+
+  candidates.sort((a, b) => b._score - a._score);
+  const picked = [];
+  for (const c of candidates) {
+    if (!picked.some((p) => Math.abs(p.frequencyMhz - c.frequencyMhz) < 0.05)) {
+      const { _score, ...clean } = c;
+      picked.push(clean);
+      if (picked.length >= 24) break;
+    }
+  }
+  picked.sort((a, b) => a.frequencyMhz - b.frequencyMhz);
+  return picked;
+}
+
+async function fetchVerifiedFmStations(lat, lon, countryCode, city, region, ctx) {
+  const fmdx = await fetchFmdxStations(lat, lon, countryCode, region, ctx);
+  if (fmdx.length > 0) {
+    return { stations: fmdx, sourceTag: "FMLIST/FMDX" };
+  }
+  const rb = await fetchRadioBrowserFmStations(lat, lon, countryCode, city, region, ctx);
+  return { stations: rb, sourceTag: rb.length > 0 ? "RadioBrowser FM" : null };
 }
 
 // ---------------------------------------------------------------------------
@@ -207,7 +529,7 @@ async function fetchRepeaterBook(lat, lon, countryCode, env, ctx) {
   try {
     const parsed = JSON.parse(txt);
     const results = Array.isArray(parsed.results) ? parsed.results : [];
-    const out = [];
+    const all = [];
     for (const r of results) {
       const status = String(r["Operational Status"] || "On-Air");
       if (status && !status.toLowerCase().includes("on-air")) continue;
@@ -218,7 +540,7 @@ async function fetchRepeaterBook(lat, lon, countryCode, env, ctx) {
       const freqHz = Math.round(freqMhz * 1_000_000);
       if (freqHz < 28_000_000 || freqHz > 1_300_000_000) continue;
       const distKm = haversineKm(lat, lon, rLat, rLon);
-      if (distKm > 120.0) continue;
+      if (distKm > 220.0) continue;
 
       const modes = [];
       if (r["FM Analog"] === "Yes") modes.push("FM");
@@ -227,7 +549,7 @@ async function fetchRepeaterBook(lat, lon, countryCode, env, ctx) {
       if (r["D-Star"] === "Yes") modes.push("D-STAR");
       const modeStr = modes.join("/") || "FM";
 
-      out.push({
+      all.push({
         callsign: String(r.Callsign || "").trim(),
         city: String(r["Nearest City"] || r.Landmark || "").trim(),
         mode: modeStr,
@@ -236,7 +558,9 @@ async function fetchRepeaterBook(lat, lon, countryCode, env, ctx) {
         source: "RepeaterBook",
       });
     }
-    out.sort((a, b) => a.distanceKm - b.distanceKm);
+    all.sort((a, b) => a.distanceKm - b.distanceKm);
+    const near120 = all.filter((r) => r.distanceKm <= 120.0);
+    const out = near120.length >= 3 ? near120 : all;
     return { rows: out, active: out.length > 0 };
   } catch {
     return { rows: [], active: false };
@@ -294,17 +618,18 @@ async function fetchHearHamRepeaters(lat, lon, ctx) {
   try {
     const rows = JSON.parse(txt);
     if (!Array.isArray(rows)) return [];
-    const out = [];
+    const all = [];
     for (const r of rows) {
       if (r.operational !== undefined && Number(r.operational) === 0) continue;
       const rlat = Number(r.latitude);
       const rlon = Number(r.longitude);
       const freq = Math.round(Number(r.frequency));
       if (!Number.isFinite(rlat) || !Number.isFinite(rlon) || !Number.isFinite(freq)) continue;
+      if (Math.abs(rlat - lat) > 2.4) continue;
       if (freq < 28_000_000 || freq > 1_300_000_000) continue;
       const distKm = haversineKm(lat, lon, rlat, rlon);
-      if (distKm <= 120.0) {
-        out.push({
+      if (distKm <= 220.0) {
+        all.push({
           callsign: String(r.callsign || "").trim(),
           city: String(r.city || "").trim(),
           mode: String(r.mode || "FM").trim() || "FM",
@@ -314,8 +639,9 @@ async function fetchHearHamRepeaters(lat, lon, ctx) {
         });
       }
     }
-    out.sort((a, b) => a.distanceKm - b.distanceKm);
-    return out;
+    all.sort((a, b) => a.distanceKm - b.distanceKm);
+    const near120 = all.filter((r) => r.distanceKm <= 120.0);
+    return near120.length >= 3 ? near120 : all;
   } catch {
     return [];
   }
@@ -328,7 +654,6 @@ async function fetchVerifiedRepeaters(lat, lon, countryCode, env, ctx) {
     fetchHearHamRepeaters(lat, lon, ctx),
   ]);
 
-  // Authoritative merge order: RepeaterBook -> National Union (SZR) -> HearHam
   const combined = [...rb.rows, ...szr, ...hh];
   combined.sort((a, b) => {
     const rank = (s) => (s === "RepeaterBook" ? 0 : s === "SZR hamradio.sk" ? 1 : 2);
@@ -354,106 +679,20 @@ async function fetchVerifiedRepeaters(lat, lon, countryCode, env, ctx) {
   return { repeaters: unique, repeaterbookActive: rb.active };
 }
 
-// ---------------------------------------------------------------------------
-// 3. Verified Nearby Airport Frequencies (Overpass ICAO + OurAirports CSV at Edge)
-// ---------------------------------------------------------------------------
-function splitCsvSimple(line) {
-  const out = [];
-  let cur = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-    } else if (ch === "," && !inQuotes) {
-      out.push(cur.trim());
-      cur = "";
-    } else if (ch !== "\r") {
-      cur += ch;
-    }
+function regulatorStandardBadge(countryCode, continentCode) {
+  if (["US", "CA", "MX"].includes(countryCode) || continentCode === "NA" || continentCode === "SA") {
+    return "ITU-R R2 / FCC";
   }
-  out.push(cur.trim());
-  return out;
-}
-
-async function fetchVerifiedAirports(lat, lon, ctx) {
-  const q = `[out:json][timeout:5];nwr["aeroway"="aerodrome"]["icao"](around:125000,${lat.toFixed(3)},${lon.toFixed(3)});out tags center 45;`;
-  const overpassUrl = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(q)}`;
-
-  const [ovTxt, csvTxt] = await Promise.all([
-    cachedTextFetch(overpassUrl, 43200, { Accept: "application/json" }, ctx, 5500),
-    cachedTextFetch(OURAIRPORTS_FREQ_URL, 86400, {}, ctx, 6500),
-  ]);
-  if (!ovTxt || !csvTxt) return [];
-
-  let elements = [];
-  try {
-    elements = JSON.parse(ovTxt).elements || [];
-  } catch {
-    return [];
+  if (countryCode === "JP") {
+    return "ITU-R R3 / ARIB";
   }
-
-  const aerodromes = [];
-  const seenIcao = new Set();
-  for (const el of elements) {
-    const tags = el.tags || {};
-    const icao = String(tags.icao || "").trim().toUpperCase();
-    const elLat = el.lat ?? el.center?.lat;
-    const elLon = el.lon ?? el.center?.lon;
-    if (!/^[A-Z0-9]{4}$/.test(icao) || seenIcao.has(icao)) continue;
-    if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
-    seenIcao.add(icao);
-    aerodromes.push({
-      icao,
-      name: String(tags["name:en"] || tags.name || icao).trim(),
-      dist: Math.round(haversineKm(lat, lon, elLat, elLon) * 10) / 10,
-    });
+  if (["AU", "NZ"].includes(countryCode) || continentCode === "OC") {
+    return "ITU-R R3 / ACMA";
   }
-  aerodromes.sort((a, b) => a.dist - b.dist);
-  const topIcao = new Map(aerodromes.slice(0, 10).map((a) => [a.icao, a]));
-  if (topIcao.size === 0) return [];
-
-  const wanted = new Set([
-    "TWR", "APP", "DEP", "ATIS", "INFO", "AFIS", "CTAF", "GND", "RAD", "CNTR", "FSS",
-  ]);
-  const airports = [];
-  let pos = csvTxt.indexOf("\n") + 1;
-  while (pos > 0 && pos < csvTxt.length) {
-    let next = csvTxt.indexOf("\n", pos);
-    if (next < 0) next = csvTxt.length;
-    const line = csvTxt.slice(pos, next);
-    pos = next + 1;
-
-    const q1 = line.indexOf('"');
-    if (q1 < 0) continue;
-    const q2 = line.indexOf('"', q1 + 1);
-    if (q2 < 0) continue;
-    const ident = line.slice(q1 + 1, q2);
-    const meta = topIcao.get(ident);
-    if (!meta) continue;
-
-    const cols = splitCsvSimple(line);
-    if (cols.length < 6) continue;
-    const ftype = cols[3].toUpperCase();
-    const mhz = parseFloat(cols[5]);
-    if (wanted.has(ftype) && mhz >= 118.0 && mhz <= 137.0) {
-      airports.push({
-        icao: ident,
-        airportName: meta.name,
-        freqType: ftype,
-        description: cols[4],
-        frequencyMhz: Math.round(mhz * 1000) / 1000,
-        distanceKm: meta.dist,
-        source: "OurAirports",
-      });
-    }
+  if (continentCode === "AS") {
+    return "ITU-R R3";
   }
-
-  const rank = { TWR: 0, INFO: 1, AFIS: 1, CTAF: 1, APP: 2, RAD: 3, ATIS: 4, GND: 5 };
-  airports.sort(
-    (a, b) => a.distanceKm - b.distanceKm || (rank[a.freqType] ?? 9) - (rank[b.freqType] ?? 9)
-  );
-  return airports.slice(0, 16);
+  return "ITU/CEPT";
 }
 
 export default {
@@ -470,26 +709,55 @@ export default {
       const qLon = parseFloat(url.searchParams.get("lon") || "");
       const cfLat = parseFloat(cf.latitude || "");
       const cfLon = parseFloat(cf.longitude || "");
+      const hasQueryCoords = Number.isFinite(qLat) && Number.isFinite(qLon);
+      const hasCfCoords = Number.isFinite(cfLat) && Number.isFinite(cfLon);
 
-      const lat = Number.isFinite(qLat) ? qLat : Number.isFinite(cfLat) ? cfLat : 48.7386;
-      const lon = Number.isFinite(qLon) ? qLon : Number.isFinite(cfLon) ? cfLon : 19.1477;
-      const countryCode = String(
-        url.searchParams.get("cc") || cf.country || "SK"
-      )
-        .trim()
-        .toUpperCase();
-      const continentCode = String(cf.continent || "EU").trim().toUpperCase();
-      const city = String(url.searchParams.get("city") || cf.city || "").trim();
-      const region = String(cf.region || "").trim();
+      const lat = hasQueryCoords ? qLat : hasCfCoords ? cfLat : 0.0;
+      const lon = hasQueryCoords ? qLon : hasCfCoords ? cfLon : 0.0;
 
-      const [fmStations, repBundle, nearbyAirports] = await Promise.all([
-        fetchVerifiedFmStations(lat, lon, countryCode, ctx),
+      const airportsIndex = await loadAirportsIndex(request, env);
+
+      // Determine whether explicit query coordinates override Cloudflare IP geolocation (>60 km away)
+      const queryOverridesCf =
+        hasQueryCoords && (!hasCfCoords || haversineKm(qLat, qLon, cfLat, cfLon) > 60.0);
+      const revGeo =
+        (queryOverridesCf || !cf.country) && (hasQueryCoords || hasCfCoords)
+          ? reverseResolveGeoFromIndex(airportsIndex, lat, lon)
+          : null;
+
+      const qCc = String(url.searchParams.get("cc") || "").trim().toUpperCase();
+      const qCity = String(url.searchParams.get("city") || "").trim();
+
+      const countryCode = (
+        qCc ||
+        (queryOverridesCf && revGeo ? revGeo.countryCode : "") ||
+        String(cf.country || "").trim().toUpperCase() ||
+        (revGeo ? revGeo.countryCode : "")
+      ).toUpperCase();
+
+      const continentCode = (
+        (queryOverridesCf && revGeo ? revGeo.continentCode : "") ||
+        String(cf.continent || "").trim().toUpperCase() ||
+        (revGeo ? revGeo.continentCode : "")
+      ).toUpperCase();
+
+      const city =
+        qCity ||
+        (queryOverridesCf ? (revGeo ? revGeo.city : "") : String(cf.city || "").trim() || (revGeo ? revGeo.city : ""));
+
+      const region =
+        queryOverridesCf && revGeo
+          ? revGeo.region
+          : String(cf.regionCode || cf.region || (revGeo ? revGeo.region : "")).trim();
+
+      const nearbyAirports = lookupNearbyAirportsFromIndex(airportsIndex, lat, lon);
+      const [fmBundle, repBundle] = await Promise.all([
+        fetchVerifiedFmStations(lat, lon, countryCode, city, region, ctx),
         fetchVerifiedRepeaters(lat, lon, countryCode, env, ctx),
-        fetchVerifiedAirports(lat, lon, ctx),
       ]);
 
       const sources = [];
-      if (fmStations.length > 0) sources.push("FMLIST/FMDX");
+      if (fmBundle.sourceTag) sources.push(fmBundle.sourceTag);
       if (repBundle.repeaterbookActive) sources.push("RepeaterBook");
       if (repBundle.repeaters.some((r) => r.source === "SZR hamradio.sk")) {
         sources.push("SZR hamradio.sk");
@@ -497,7 +765,7 @@ export default {
         sources.push("HearHam");
       }
       if (nearbyAirports.length > 0) sources.push("OurAirports");
-      sources.push("ITU/CEPT");
+      sources.push(regulatorStandardBadge(countryCode, continentCode));
 
       const payload = {
         city,
@@ -506,7 +774,7 @@ export default {
         continentCode,
         latitude: lat,
         longitude: lon,
-        fmStations,
+        fmStations: fmBundle.stations,
         nearbyRepeaters: repBundle.repeaters,
         nearbyAirports,
         verifiedSources: sources,
@@ -516,7 +784,7 @@ export default {
       return new Response(JSON.stringify(payload), {
         headers: {
           "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "private, max-age=600",
+          "Cache-Control": "private, max-age=300",
           "Access-Control-Allow-Origin": "*",
         },
       });
@@ -524,14 +792,18 @@ export default {
 
     if (url.pathname === "/api/repeaters" || url.pathname === "/demo/api/repeaters") {
       const cf = request.cf || {};
-      const lat = parseFloat(url.searchParams.get("lat") || cf.latitude || "48.7386");
-      const lon = parseFloat(url.searchParams.get("lon") || cf.longitude || "19.1477");
-      const cc = String(url.searchParams.get("cc") || cf.country || "SK").toUpperCase();
+      const lat = parseFloat(url.searchParams.get("lat") || cf.latitude || "");
+      const lon = parseFloat(url.searchParams.get("lon") || cf.longitude || "");
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
         return new Response("[]", {
           headers: { "Content-Type": "application/json; charset=utf-8" },
         });
       }
+      const airportsIndex = await loadAirportsIndex(request, env);
+      const rev = reverseResolveGeoFromIndex(airportsIndex, lat, lon);
+      const cc = String(
+        url.searchParams.get("cc") || (rev ? rev.countryCode : "") || cf.country || ""
+      ).toUpperCase();
       const repBundle = await fetchVerifiedRepeaters(lat, lon, cc, env, ctx);
       return new Response(JSON.stringify(repBundle.repeaters), {
         headers: {
