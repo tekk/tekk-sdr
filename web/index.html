@@ -104,7 +104,7 @@
     </div>
 
     <script type="module">
-        import init, { WebHandle } from "./pkg/tekksdr.js?v=71430feec447";
+        import init, { WebHandle } from "./pkg/tekksdr.js?v=a72939cb9177";
 
         const overlay = document.getElementById("loading_overlay");
         const statusEl = document.getElementById("loading_status");
@@ -114,6 +114,32 @@
 
         // Prevent right-click browser menu on canvas so right-click works natively like SDR++ (VFO digit decrement, panning)
         canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+        // De-duplicate touch vs pointer events for eframe WebGL2 on Android/iOS touchscreens:
+        // eframe 0.38 registers BOTH pointerdown/pointerup AND touchstart/touchmove/touchend, causing
+        // single finger taps on Android Chrome to emit duplicate PointerButton events (which immediately
+        // closes ComboBox dropdowns and double-toggles Play/Stop). When WebGL2 WebRunner is active,
+        // suppress touch-originated pointerdown/pointerup in capture phase so eframe processes only its
+        // native touchstart/touchmove/touchend stream (preserving kinetic ScrollArea drag & pinch-zoom).
+        globalThis.__tekksdr_webgl_active = true;
+        const suppressDuplicateTouchPointer = (ev) => {
+            if (globalThis.__tekksdr_webgl_active && ev.pointerType === "touch") {
+                ev.stopImmediatePropagation();
+            }
+        };
+        window.addEventListener("pointerdown", suppressDuplicateTouchPointer, true);
+        window.addEventListener("pointerup", suppressDuplicateTouchPointer, true);
+        window.addEventListener("pointercancel", suppressDuplicateTouchPointer, true);
+
+        // Resume any suspended mobile WebAudio context on trusted user touch/click gestures
+        // (e.g. after returning from Android's OS-level USB OTG permission dialog).
+        const unlockAudioOnGesture = () => {
+            if (typeof globalThis.__tekksdr_on_user_gesture === "function") {
+                try { globalThis.__tekksdr_on_user_gesture(); } catch (_) {}
+            }
+        };
+        window.addEventListener("touchend", unlockAudioOnGesture, { capture: true, passive: true });
+        window.addEventListener("pointerup", unlockAudioOnGesture, { capture: true, passive: true });
 
         window.addEventListener("error", (ev) => {
             if (typeof globalThis.__tekksdr_js_log === "function") {
@@ -168,7 +194,10 @@
                     }
                 } catch (_) {}
                 if (typeof handle.renderer_backend === "function" && handle.renderer_backend() === "canvas2d") {
+                    globalThis.__tekksdr_webgl_active = false;
                     console.info("[TekkSDR] Running on Canvas 2D software renderer fallback (WebGL disabled/unavailable in this browser).");
+                } else {
+                    globalThis.__tekksdr_webgl_active = true;
                 }
                 overlay.classList.add("hidden");
                 setTimeout(() => overlay.remove(), 300);

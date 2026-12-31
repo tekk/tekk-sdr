@@ -579,7 +579,11 @@ pub fn apply_detected_preset(cfg: &mut SourceSettings, det: &DetectedSdrDevice) 
             cfg.airspyhf_agc = true;
         }
         SourceKind::HackRfUsb => {
-            cfg.sample_rate_hz = 8_000_000;
+            cfg.sample_rate_hz = if super::js_bridge::js_is_android() {
+                4_000_000
+            } else {
+                8_000_000
+            };
             cfg.hackrf_lna_db = 24;
             cfg.hackrf_vga_db = 28;
         }
@@ -609,9 +613,11 @@ pub fn apply_detected_preset(cfg: &mut SourceSettings, det: &DetectedSdrDevice) 
 }
 
 /// Passively probes a connected USB SDR using **strictly read-only EP0 IN requests**
-/// (never resets, never modifies mode/GPIO/clocks, and always closes the USB interface immediately).
+/// (never resets, never modifies mode/GPIO/clocks, never interferes with active streams,
+/// and always closes the USB interface immediately).
 #[cfg(target_arch = "wasm32")]
 pub async fn probe_usb_device_passive(dev: &UsbDeviceInfo) -> Option<DetectedSdrDevice> {
+    use super::js_bridge;
     use super::webusb::io;
 
     let mut base = detect_usb_basic(dev)?;
@@ -619,195 +625,201 @@ pub async fn probe_usb_device_passive(dev: &UsbDeviceInfo) -> Option<DetectedSdr
         return Some(base);
     }
 
-    match base.kind {
-        SourceKind::SdrplayUsb => {
-            let info = sdrplay::driver::SdrplayUsb::probe_connected_board(dev).await;
-            return Some(from_sdrplay_info(Some(dev.id), info, true));
-        }
-
-        SourceKind::AirspyUsb => {
-            if io::open_and_claim(dev.id, 1, 0, -1).await.is_ok() {
-                let mut fw_ver = String::new();
-                if let Ok(bytes) = io::vendor_in(dev.id, 10, 0, 0, 128).await {
-                    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-                    fw_ver = String::from_utf8_lossy(&bytes[..end]).trim().to_string();
-                }
-                let mut rates = Vec::new();
-                if let Ok(cnt_b) = io::vendor_in(dev.id, 25, 0, 0, 4).await {
-                    if cnt_b.len() >= 4 {
-                        let cnt = u32::from_le_bytes([cnt_b[0], cnt_b[1], cnt_b[2], cnt_b[3]]);
-                        if (1..=16).contains(&cnt) {
-                            if let Ok(buf) =
-                                io::vendor_in(dev.id, 25, 0, cnt as u16, (cnt * 4) as u16).await
-                            {
-                                for c in buf.chunks_exact(4) {
-                                    let r = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                                    if (200_000..=40_000_000).contains(&r) && !rates.contains(&r) {
-                                        rates.push(r);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                io::close(dev.id).await;
-
-                rates.sort_unstable();
-                let (model, rec) = classify_airspy_rates_and_version(
-                    &dev.product_name,
-                    &dev.serial_number,
-                    &fw_ver,
-                    &rates,
-                );
-                base.model_name = model.to_string();
-                base.recommended_rate_hz = rec;
-                if !rates.is_empty() {
-                    let rate_summary: Vec<String> = rates
-                        .iter()
-                        .map(|&r| DetectedSdrDevice::format_rate_label(r))
-                        .collect();
-                    base.state_badge = if fw_ver.is_empty() {
-                        format!("Rates: {}", rate_summary.join(", "))
-                    } else {
-                        format!("{fw_ver} ({})", rate_summary.join(" / "))
-                    };
-                    base.supported_rates_hz = rates;
-                } else if !fw_ver.is_empty() {
-                    base.state_badge = fw_ver;
-                }
-            }
-            base.probed = true;
-        }
-
-        SourceKind::AirspyHfUsb => {
-            if io::open_and_claim(dev.id, 1, 0, -1).await.is_ok() {
-                let mut fw_ver = String::new();
-                if let Ok(bytes) = io::vendor_in(dev.id, 9, 0, 0, 64).await {
-                    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-                    fw_ver = String::from_utf8_lossy(&bytes[..end]).trim().to_string();
-                }
-                let mut rates = Vec::new();
-                if let Ok(cnt_b) = io::vendor_in(dev.id, 3, 0, 0, 4).await {
-                    if cnt_b.len() == 4 {
-                        let cnt =
-                            u32::from_le_bytes([cnt_b[0], cnt_b[1], cnt_b[2], cnt_b[3]]).min(16);
-                        if cnt > 0 {
-                            if let Ok(buf) =
-                                io::vendor_in(dev.id, 3, 0, cnt as u16, (cnt * 4) as u16).await
-                            {
-                                for c in buf.chunks_exact(4) {
-                                    let r = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                                    if (48_000..=5_000_000).contains(&r) && !rates.contains(&r) {
-                                        rates.push(r);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                io::close(dev.id).await;
-
-                let (model, rec) =
-                    classify_airspyhf_rates_and_version(&dev.product_name, &fw_ver, &rates);
-                base.model_name = model.to_string();
-                base.recommended_rate_hz = rec;
-                if let Some(&max_r) = rates.iter().max() {
-                    base.state_badge = if fw_ver.is_empty() {
-                        format!("Up to {}", DetectedSdrDevice::format_rate_label(max_r))
-                    } else {
-                        format!(
-                            "{fw_ver} (up to {})",
-                            DetectedSdrDevice::format_rate_label(max_r)
-                        )
-                    };
-                } else if !fw_ver.is_empty() {
-                    base.state_badge = fw_ver;
-                }
-                base.supported_rates_hz = rates;
-            }
-            base.probed = true;
-        }
-
-        SourceKind::Rx888Usb => {
-            if !rx888::is_fx3_bootloader(dev.vendor_id, dev.product_id)
-                && io::open_and_claim(dev.id, 1, 0, -1).await.is_ok()
-            {
-                // Pure 4-byte read-only `CMD_TESTFX3 (0xAC)` query
-                if let Ok(info) = io::vendor_in(dev.id, 0xAC, 0, 0, 4).await {
-                    if info.len() >= 3 {
-                        let model = rx888::SddcRadioModel::from_code(info[0]);
-                        base.model_name = model.name().to_string();
-                        base.state_badge = format!("SDDC FW v{}.{}", info[1], info[2]);
-                    }
-                }
-                io::close(dev.id).await;
-            }
-            base.probed = true;
-        }
-
-        SourceKind::HackRfUsb => {
-            if io::open_and_claim(dev.id, 1, 0, -1).await.is_ok() {
-                let board_id = io::vendor_in(dev.id, 14, 0, 0, 1)
-                    .await
-                    .ok()
-                    .and_then(|b| b.first().copied());
-                let mut fw_ver = String::new();
-                if let Ok(ver_b) = io::vendor_in(dev.id, 15, 0, 0, 64).await {
-                    let end = ver_b.iter().position(|&b| b == 0).unwrap_or(ver_b.len());
-                    fw_ver = String::from_utf8_lossy(&ver_b[..end]).trim().to_string();
-                }
-                io::close(dev.id).await;
-
-                base.model_name =
-                    hackrf_board_name(dev.vendor_id, dev.product_id, board_id).to_string();
-                if !fw_ver.is_empty() {
-                    base.state_badge = format!("FW {fw_ver}");
-                }
-            }
-            base.probed = true;
-        }
-
-        SourceKind::BladeRfUsb => {
-            if io::open_and_claim(dev.id, 1, 0, -1).await.is_ok() {
-                let fx3_ver = io::vendor_in(dev.id, 0, 0, 0, 4).await.ok().and_then(|b| {
-                    if b.len() >= 4 {
-                        let maj = u16::from_le_bytes([b[0], b[1]]);
-                        let min = u16::from_le_bytes([b[2], b[3]]);
-                        Some(format!("FX3 v{maj}.{min}"))
-                    } else {
-                        None
-                    }
-                });
-                let fpga_loaded = io::vendor_in(dev.id, 1, 0, 0, 4)
-                    .await
-                    .ok()
-                    .and_then(|b| b.first().map(|&v| v != 0));
-                io::close(dev.id).await;
-
-                match (fx3_ver, fpga_loaded) {
-                    (Some(ver), Some(loaded)) => {
-                        base.state_badge = format!(
-                            "{ver} - {}",
-                            if loaded {
-                                "FPGA Loaded"
-                            } else {
-                                "FPGA Unconfigured"
-                            }
-                        );
-                    }
-                    (Some(ver), None) => base.state_badge = ver,
-                    _ => {}
-                }
-            }
-            base.probed = true;
-        }
-
-        _ => {
-            base.probed = true;
-        }
+    if !js_bridge::js_webusb_begin_probe(dev.id) {
+        return Some(base);
     }
 
-    Some(base)
+    let probed_res: Option<DetectedSdrDevice> = async {
+        match base.kind {
+            SourceKind::SdrplayUsb => {
+                let info = sdrplay::driver::SdrplayUsb::probe_connected_board(dev).await;
+                return Some(from_sdrplay_info(Some(dev.id), info, true));
+            }
+
+            SourceKind::AirspyUsb => {
+                if io::open_and_claim(dev.id, 1, 0, -1).await.is_ok() {
+                    let mut fw_ver = String::new();
+                    if let Ok(bytes) = io::vendor_in(dev.id, 10, 0, 0, 128).await {
+                        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                        fw_ver = String::from_utf8_lossy(&bytes[..end]).trim().to_string();
+                    }
+                    let mut rates = Vec::new();
+                    if let Ok(cnt_b) = io::vendor_in(dev.id, 25, 0, 0, 4).await {
+                        if cnt_b.len() >= 4 {
+                            let cnt = u32::from_le_bytes([cnt_b[0], cnt_b[1], cnt_b[2], cnt_b[3]]);
+                            if (1..=16).contains(&cnt) {
+                                if let Ok(buf) =
+                                    io::vendor_in(dev.id, 25, 0, cnt as u16, (cnt * 4) as u16).await
+                                {
+                                    for c in buf.chunks_exact(4) {
+                                        let r = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                                        if (200_000..=40_000_000).contains(&r) && !rates.contains(&r)
+                                        {
+                                            rates.push(r);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    rates.sort_unstable();
+                    let (model, rec) = classify_airspy_rates_and_version(
+                        &dev.product_name,
+                        &dev.serial_number,
+                        &fw_ver,
+                        &rates,
+                    );
+                    base.model_name = model.to_string();
+                    base.recommended_rate_hz = rec;
+                    if !rates.is_empty() {
+                        let rate_summary: Vec<String> = rates
+                            .iter()
+                            .map(|&r| DetectedSdrDevice::format_rate_label(r))
+                            .collect();
+                        base.state_badge = if fw_ver.is_empty() {
+                            format!("Rates: {}", rate_summary.join(", "))
+                        } else {
+                            format!("{fw_ver} ({})", rate_summary.join(" / "))
+                        };
+                        base.supported_rates_hz = rates;
+                    } else if !fw_ver.is_empty() {
+                        base.state_badge = fw_ver;
+                    }
+                }
+                base.probed = true;
+            }
+
+            SourceKind::AirspyHfUsb => {
+                if io::open_and_claim(dev.id, 1, 0, -1).await.is_ok() {
+                    let mut fw_ver = String::new();
+                    if let Ok(bytes) = io::vendor_in(dev.id, 9, 0, 0, 64).await {
+                        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                        fw_ver = String::from_utf8_lossy(&bytes[..end]).trim().to_string();
+                    }
+                    let mut rates = Vec::new();
+                    if let Ok(cnt_b) = io::vendor_in(dev.id, 3, 0, 0, 4).await {
+                        if cnt_b.len() == 4 {
+                            let cnt =
+                                u32::from_le_bytes([cnt_b[0], cnt_b[1], cnt_b[2], cnt_b[3]]).min(16);
+                            if cnt > 0 {
+                                if let Ok(buf) =
+                                    io::vendor_in(dev.id, 3, 0, cnt as u16, (cnt * 4) as u16).await
+                                {
+                                    for c in buf.chunks_exact(4) {
+                                        let r = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                                        if (48_000..=5_000_000).contains(&r) && !rates.contains(&r) {
+                                            rates.push(r);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let (model, rec) =
+                        classify_airspyhf_rates_and_version(&dev.product_name, &fw_ver, &rates);
+                    base.model_name = model.to_string();
+                    base.recommended_rate_hz = rec;
+                    if let Some(&max_r) = rates.iter().max() {
+                        base.state_badge = if fw_ver.is_empty() {
+                            format!("Up to {}", DetectedSdrDevice::format_rate_label(max_r))
+                        } else {
+                            format!(
+                                "{fw_ver} (up to {})",
+                                DetectedSdrDevice::format_rate_label(max_r)
+                            )
+                        };
+                    } else if !fw_ver.is_empty() {
+                        base.state_badge = fw_ver;
+                    }
+                    base.supported_rates_hz = rates;
+                }
+                base.probed = true;
+            }
+
+            SourceKind::Rx888Usb => {
+                if !rx888::is_fx3_bootloader(dev.vendor_id, dev.product_id)
+                    && io::open_and_claim(dev.id, 1, 0, -1).await.is_ok()
+                {
+                    // Pure 4-byte read-only `CMD_TESTFX3 (0xAC)` query
+                    if let Ok(info) = io::vendor_in(dev.id, 0xAC, 0, 0, 4).await {
+                        if info.len() >= 3 {
+                            let model = rx888::SddcRadioModel::from_code(info[0]);
+                            base.model_name = model.name().to_string();
+                            base.state_badge = format!("SDDC FW v{}.{}", info[1], info[2]);
+                        }
+                    }
+                }
+                base.probed = true;
+            }
+
+            SourceKind::HackRfUsb => {
+                if io::open_and_claim(dev.id, 1, 0, -1).await.is_ok() {
+                    let board_id = io::vendor_in(dev.id, 14, 0, 0, 1)
+                        .await
+                        .ok()
+                        .and_then(|b| b.first().copied());
+                    let mut fw_ver = String::new();
+                    if let Ok(ver_b) = io::vendor_in(dev.id, 15, 0, 0, 64).await {
+                        let end = ver_b.iter().position(|&b| b == 0).unwrap_or(ver_b.len());
+                        fw_ver = String::from_utf8_lossy(&ver_b[..end]).trim().to_string();
+                    }
+
+                    base.model_name =
+                        hackrf_board_name(dev.vendor_id, dev.product_id, board_id).to_string();
+                    if !fw_ver.is_empty() {
+                        base.state_badge = format!("FW {fw_ver}");
+                    }
+                }
+                base.probed = true;
+            }
+
+            SourceKind::BladeRfUsb => {
+                if io::open_and_claim(dev.id, 1, 0, -1).await.is_ok() {
+                    let fx3_ver = io::vendor_in(dev.id, 0, 0, 0, 4).await.ok().and_then(|b| {
+                        if b.len() >= 4 {
+                            let maj = u16::from_le_bytes([b[0], b[1]]);
+                            let min = u16::from_le_bytes([b[2], b[3]]);
+                            Some(format!("FX3 v{maj}.{min}"))
+                        } else {
+                            None
+                        }
+                    });
+                    let fpga_loaded = io::vendor_in(dev.id, 1, 0, 0, 4)
+                        .await
+                        .ok()
+                        .and_then(|b| b.first().map(|&v| v != 0));
+
+                    match (fx3_ver, fpga_loaded) {
+                        (Some(ver), Some(loaded)) => {
+                            base.state_badge = format!(
+                                "{ver} - {}",
+                                if loaded {
+                                    "FPGA Loaded"
+                                } else {
+                                    "FPGA Unconfigured"
+                                }
+                            );
+                        }
+                        (Some(ver), None) => base.state_badge = ver,
+                        _ => {}
+                    }
+                }
+                base.probed = true;
+            }
+
+            _ => {
+                base.probed = true;
+            }
+        }
+
+        Some(base)
+    }
+    .await;
+
+    let _ = js_bridge::js_webusb_end_probe(dev.id).await;
+    probed_res
 }
 
 #[cfg(test)]

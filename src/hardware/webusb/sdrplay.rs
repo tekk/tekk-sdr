@@ -1372,6 +1372,17 @@ pub mod driver {
 
             let _ = io::open_and_claim(dev_info.id, 1, 0, 0).await?;
 
+            // Android's Java UsbDeviceConnection does not reliably support WebUSB isochronousTransferIn;
+            // automatically use Bulk Alt 3 on Android even if prefer_isoc was persisted in settings.
+            let effective_isoc = if prefer_isoc && js_bridge::js_is_android() {
+                log::info!(
+                    "[SDRplay] Android USB OTG detected: forcing Bulk Alt 3 instead of Isochronous Alt 1"
+                );
+                false
+            } else {
+                prefer_isoc
+            };
+
             let mut s = Self {
                 dev_id: dev_info.id,
                 vid,
@@ -1380,9 +1391,9 @@ pub mod driver {
                 model_name,
                 flavour,
                 fw_ours: false,
-                prefer_isoc,
-                use_isoc: prefer_isoc,
-                active_alt: if prefer_isoc { 1 } else { 3 },
+                prefer_isoc: effective_isoc,
+                use_isoc: effective_isoc,
+                active_alt: if effective_isoc { 1 } else { 3 },
                 bulk_in_ep: 1,
                 isoc_in_ep: 1,
                 isoc_packet_size: 3072,

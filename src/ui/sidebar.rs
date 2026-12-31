@@ -1120,13 +1120,28 @@ fn show_webusb_controls(
 ) {
     let supported = js_bridge::js_webusb_supported();
     if !supported {
+        let warn_msg = if js_bridge::js_is_android_webview() {
+            "Android in-app WebView disables WebUSB - tap 'Open in Chrome' below (with USB-C OTG) or select WebSocket IQ."
+        } else {
+            "WebUSB unavailable here - use Android Chrome + USB-C OTG, desktop Chromium, or select WebSocket IQ."
+        };
         ui.label(
-            RichText::new(
-                "WebUSB unavailable here - use Android Chrome + USB-C OTG, desktop Chromium, or select WebSocket IQ.",
-            )
-            .small()
-            .color(theme::WARN_AMBER),
+            RichText::new(warn_msg)
+                .small()
+                .color(theme::WARN_AMBER),
         );
+        if js_bridge::js_is_android() {
+            let chrome_btn = egui::Button::new(
+                RichText::new("Open in Google Chrome")
+                    .small()
+                    .strong()
+                    .color(egui::Color32::BLACK),
+            )
+            .fill(theme::WARN_AMBER);
+            if ui.add(chrome_btn).clicked() {
+                js_bridge::js_open_in_android_chrome();
+            }
+        }
     }
 
     let has_paired_for_kind = {

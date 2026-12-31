@@ -96,6 +96,20 @@ pub mod io {
         serde_json::from_str(&json).map_err(|e| e.to_string())
     }
 
+    /// Initiates `navigator.usb.requestDevice` synchronously inside the caller's user-gesture
+    /// stack frame (zero prior `await`), returning the `js_sys::Promise` to await inside `spawn_local`.
+    pub fn request_device_sync_promise(filters_json: &str) -> js_sys::Promise {
+        js_bridge::js_webusb_request_device_promise(filters_json)
+    }
+
+    pub async fn await_device_promise(promise: js_sys::Promise) -> Result<UsbDeviceInfo, String> {
+        let val = wasm_bindgen_futures::JsFuture::from(promise)
+            .await
+            .map_err(format_js_err)?;
+        let json = val.as_string().ok_or("Invalid WebUSB device JSON")?;
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    }
+
     pub async fn list_paired() -> Result<Vec<UsbDeviceInfo>, String> {
         let val = js_bridge::js_webusb_list_paired()
             .await

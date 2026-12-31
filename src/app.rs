@@ -155,9 +155,11 @@ pub struct TekkSdrApp {
     waterfall: WaterfallView,
     pending_geo_update: Rc<RefCell<Option<GeoLocationInfo>>>,
     software_warning_dismissed: bool,
+    webview_banner_dismissed: bool,
     mobile_layout_initialized: bool,
     known_usb_ids: Vec<u32>,
     auto_switched_funcube_once: bool,
+    last_play_start_instant: Option<Instant>,
 
     last_fft_instant: Instant,
     last_rate_instant: Instant,
@@ -208,9 +210,11 @@ impl TekkSdrApp {
             waterfall: WaterfallView::default(),
             pending_geo_update: Rc::new(RefCell::new(None)),
             software_warning_dismissed: false,
+            webview_banner_dismissed: false,
             mobile_layout_initialized: false,
             known_usb_ids: Vec::new(),
             auto_switched_funcube_once: false,
+            last_play_start_instant: None,
             last_fft_instant: now,
             last_rate_instant: now,
         };
@@ -404,10 +408,25 @@ impl TekkSdrApp {
     }
 
     fn toggle_play_stop(&mut self, ctx: &egui::Context) {
-        self.dsp.demod.rds.reset_station();
         if self.hardware.is_running() {
+            // Guard against accidental duplicate touch tap (<450 ms) while WebUSB chooser / open is connecting
+            let only_connecting = {
+                let st = self.hardware.shared.borrow();
+                st.connecting && !st.running
+            };
+            if only_connecting
+                && self
+                    .last_play_start_instant
+                    .map(|t| t.elapsed().as_millis() < 450)
+                    .unwrap_or(false)
+            {
+                return;
+            }
+            self.dsp.demod.rds.reset_station();
             self.hardware.stop();
         } else {
+            self.dsp.demod.rds.reset_station();
+            self.last_play_start_instant = Some(Instant::now());
             self.audio.ensure_started();
             self.dsp.clear_buffers();
             self.hardware
@@ -874,6 +893,154 @@ impl TekkSdrApp {
         }
 
         // ====================================================================
+        // MOBILE / COLLAPSED-SIDEBAR HARDWARE ALERT & ACTION BAR
+        // Ensures WebUSB errors, Android WebView guidance, and SDRplay RAM-boot prompts
+        // are immediately visible and actionable even when the left Source drawer is closed.
+        // ====================================================================
+        if !self.sidebar_open {
+            let (hw_err, hw_status) = {
+                let st = self.hardware.shared.borrow();
+                (st.last_error.clone(), st.status_message.clone())
+            };
+            let webusb_supported = js_bridge::js_webusb_supported();
+            let is_android = js_bridge::js_is_android();
+            let is_android_wv = js_bridge::js_is_android_webview();
+
+            let status_needs_action = hw_status.contains("click Play")
+                || hw_status.contains("select it in Chrome");
+            let show_no_webusb_hint = is_mobile
+                && self.source_cfg.kind.is_webusb()
+                && !webusb_supported
+                && !self.webview_banner_dismissed;
+
+            if hw_err.is_some() || status_needs_action || show_no_webusb_hint {
+                let is_err = hw_err.is_some();
+                let (bg_col, border_col, text_col, msg_text) = if let Some(ref err) = hw_err {
+                    (
+                        Color32::from_rgb(52, 20, 22),
+                        theme::STOP_RED,
+                        Color32::from_rgb(255, 190, 190),
+                        err.clone(),
+                    )
+                } else if status_needs_action {
+                    (
+                        Color32::from_rgb(20, 44, 34),
+                        theme::PLAY_GREEN,
+                        Color32::from_rgb(185, 245, 205),
+                        hw_status,
+                    )
+                } else if is_android_wv {
+                    (
+                        Color32::from_rgb(48, 36, 16),
+                        theme::WARN_AMBER,
+                        Color32::from_rgb(255, 224, 160),
+                        "Android in-app browser disables WebUSB. Open in Google Chrome with USB-C OTG, or switch Source to WebSocket IQ.".to_string(),
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(48, 36, 16),
+                        theme::WARN_AMBER,
+                        Color32::from_rgb(255, 224, 160),
+                        if is_android {
+                            "WebUSB is unavailable in this Android browser. Use Google Chrome / Edge over HTTPS with USB-C OTG, or switch Source to WebSocket IQ.".to_string()
+                        } else {
+                            "WebUSB is unavailable in this browser. Use Chrome / Edge over HTTPS, or switch Source to WebSocket IQ.".to_string()
+                        },
+                    )
+                };
+
+                let alert_frame = egui::Frame::new()
+                    .fill(bg_col)
+                    .inner_margin(Margin::symmetric(8, 5))
+                    .stroke(Stroke::new(1.0, border_col));
+
+                let mut open_source_drawer = false;
+                let mut trigger_pair = false;
+                let mut trigger_play = false;
+                let mut trigger_open_chrome = false;
+                let mut dismiss_alert = false;
+
+                egui::Panel::top("sdrpp_collapsed_hw_alert_bar")
+                    .frame(alert_frame)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                            ui.label(egui::RichText::new(&msg_text).small().color(text_col));
+
+                            if is_android && !webusb_supported {
+                                let chrome_btn = egui::Button::new(
+                                    egui::RichText::new("Open in Chrome")
+                                        .small()
+                                        .strong()
+                                        .color(Color32::BLACK),
+                                )
+                                .fill(theme::WARN_AMBER);
+                                if ui.add(chrome_btn).clicked() {
+                                    trigger_open_chrome = true;
+                                }
+                            } else if status_needs_action {
+                                let play_btn = egui::Button::new(
+                                    egui::RichText::new("Connect Now")
+                                        .small()
+                                        .strong()
+                                        .color(Color32::BLACK),
+                                )
+                                .fill(theme::PLAY_GREEN);
+                                if ui.add(play_btn).clicked() {
+                                    trigger_play = true;
+                                }
+                            } else if self.source_cfg.kind.is_webusb() && webusb_supported {
+                                let pair_btn = egui::Button::new(
+                                    egui::RichText::new("Pair USB SDR")
+                                        .small()
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(theme::ACCENT_BLUE);
+                                if ui.add(pair_btn).clicked() {
+                                    trigger_pair = true;
+                                }
+                            }
+
+                            if ui.small_button("Source").clicked() {
+                                open_source_drawer = true;
+                            }
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Dismiss message")
+                                .clicked()
+                            {
+                                dismiss_alert = true;
+                            }
+                        });
+                    });
+
+                if trigger_open_chrome {
+                    js_bridge::js_open_in_android_chrome();
+                }
+                if trigger_play {
+                    self.toggle_play_stop(&ctx);
+                }
+                if trigger_pair {
+                    self.hardware.auto_detect_usb_device();
+                }
+                if open_source_drawer {
+                    self.sidebar_open = true;
+                    self.collapse.source_open = true;
+                }
+                if dismiss_alert {
+                    if is_err {
+                        self.hardware.shared.borrow_mut().last_error = None;
+                    } else if status_needs_action {
+                        self.hardware.shared.borrow_mut().status_message = "Idle".to_string();
+                    } else {
+                        self.webview_banner_dismissed = true;
+                    }
+                }
+            }
+        }
+
+        // ====================================================================
         // LEFT MODULE SIDEBAR (Responsive Drawer on Mobile Portrait / Compact on Mobile Landscape)
         // ====================================================================
         let side_frame = egui::Frame::new()
@@ -1219,5 +1386,55 @@ impl eframe::App for TekkSdrApp {
     #[cfg(target_arch = "wasm32")]
     fn as_any_mut(&mut self) -> Option<&mut dyn core::any::Any> {
         Some(&mut *self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mobile_collapsed_sidebar_renders_hardware_alert_bar_and_debounces_play() {
+        let ctx = egui::Context::default();
+        let mut app = TekkSdrApp::new_with_storage(&ctx, None);
+
+        // Simulate Android portrait viewport (390x844) -> sidebar auto-collapses on first frame
+        let mut raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(390.0, 844.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw_input.clone(), |ui| {
+            app.step_logic(ui.ctx());
+            app.show_ui(ui);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !app.sidebar_open,
+            "mobile viewport should auto-collapse left sidebar on boot"
+        );
+
+        // Simulate a WebUSB connection error while sidebar is collapsed
+        app.hardware.shared.borrow_mut().last_error =
+            Some("Unable to claim USB interface 0 on Android OTG".to_string());
+        raw_input.time = Some(0.1);
+        let mut out2 = ctx.run_ui(raw_input, |ui| {
+            app.step_logic(ui.ctx());
+            app.show_ui(ui);
+        });
+        out2.textures_delta.clear();
+
+        // Verify duplicate touch-tap debounce during initial `connecting && !running` state
+        app.hardware.shared.borrow_mut().connecting = true;
+        app.hardware.shared.borrow_mut().running = false;
+        app.hardware.shared.borrow_mut().stop_flag = false;
+        app.last_play_start_instant = Some(Instant::now());
+        app.toggle_play_stop(&ctx);
+        assert!(
+            app.hardware.shared.borrow().connecting && !app.hardware.shared.borrow().stop_flag,
+            "duplicate touch tap within 450 ms while connecting must not abort connection"
+        );
     }
 }

@@ -55,15 +55,8 @@ impl AudioOutputEngine {
     }
 
     pub fn ensure_started(&mut self) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            if !self.initialized {
-                self.initialized = true;
-                wasm_bindgen_futures::spawn_local(async {
-                    let _ = js_bridge::js_audio_init().await;
-                });
-            }
-        }
+        self.initialized = true;
+        js_bridge::js_audio_unlock_gesture();
     }
 
     /// Flushes queued stereo samples to the browser AudioWorklet/WebAudio output and updates VU meters.

@@ -60,7 +60,13 @@ impl SourceKind {
             SourceKind::Rx888Usb | SourceKind::SdrplayUsb | SourceKind::WebSocketIq => 2_000_000,
             SourceKind::AirspyUsb => 3_000_000,
             SourceKind::AirspyHfUsb => 768_000,
-            SourceKind::HackRfUsb => 8_000_000,
+            SourceKind::HackRfUsb => {
+                if js_bridge::js_is_android() {
+                    4_000_000
+                } else {
+                    8_000_000
+                }
+            }
             SourceKind::BladeRfUsb | SourceKind::LimeSdrUsb => 4_000_000,
             SourceKind::FuncubeAudioUsb => 192_000,
             SourceKind::LegacyRemoved => 2_400_000,
@@ -839,8 +845,11 @@ impl HardwareController {
         filters: String,
         requested_kind: Option<SourceKind>,
     ) {
+        // Call navigator.usb.requestDevice synchronously inside the caller's user-gesture frame
+        // BEFORE spawn_local defers to an async microtask so Android Chrome never loses user activation.
+        let pick_promise = webusb::io::request_device_sync_promise(&filters);
         wasm_bindgen_futures::spawn_local(async move {
-            match webusb::io::request_device(&filters).await {
+            match webusb::io::await_device_promise(pick_promise).await {
                 Ok(dev) => {
                     let detected_kind =
                         SourceKind::detect_from_usb(&dev).or(requested_kind);
@@ -974,11 +983,15 @@ impl HardwareController {
     }
 
     pub fn start(&self, settings: SourceSettings, center_freq_hz: u64, ctx: egui::Context) {
-        {
+        let needs_immediate_usb_chooser = {
             let mut st = self.shared.borrow_mut();
             if st.running || st.connecting {
                 return;
             }
+            let has_matching_paired = st
+                .paired_usb_devices
+                .iter()
+                .any(|d| settings.kind.matches_usb_device(d));
             st.stop_flag = false;
             st.connecting = true;
             st.last_error = None;
@@ -986,10 +999,19 @@ impl HardwareController {
             st.iq_chunks.clear();
             st.live_commands.clear();
             st.status_message = format!("Connecting to {}...", settings.kind.label());
-        }
+            settings.kind.is_webusb() && !has_matching_paired
+        };
 
         #[cfg(target_arch = "wasm32")]
         {
+            // When no matching USB SDR is paired yet, invoke navigator.usb.requestDevice
+            // synchronously right inside the Play button's user-activation frame (zero prior await).
+            let pre_requested_usb = if needs_immediate_usb_chooser {
+                let filters = webusb::all_filters_json();
+                Some(webusb::io::request_device_sync_promise(&filters))
+            } else {
+                None
+            };
             let shared = self.shared.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 log::info!(
@@ -1004,6 +1026,7 @@ impl HardwareController {
                         settings,
                         center_freq_hz,
                         ctx.clone(),
+                        pre_requested_usb,
                     )
                     .await
                 } else if settings.kind.is_funcube_audio() {
@@ -1067,7 +1090,7 @@ impl HardwareController {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (center_freq_hz, ctx);
+            let _ = (needs_immediate_usb_chooser, center_freq_hz, ctx);
             let mut st = self.shared.borrow_mut();
             st.connecting = false;
             st.last_error = Some("Hardware streaming runs in WebAssembly browser target.".into());
@@ -1091,7 +1114,14 @@ mod wasm_runners {
     async fn resolve_usb_device(
         shared: &Rc<RefCell<SharedHardwareState>>,
         kind: SourceKind,
+        pre_requested: Option<js_sys::Promise>,
     ) -> Result<webusb::UsbDeviceInfo, String> {
+        if let Some(promise) = pre_requested {
+            return store_requested_usb_device(
+                shared,
+                webusb::io::await_device_promise(promise).await,
+            );
+        }
         // Replace paired_usb_devices with live browser handles so disconnected/reset IDs never linger
         if let Ok(list) = webusb::io::list_paired().await {
             let mut st = shared.borrow_mut();
@@ -1130,18 +1160,19 @@ mod wasm_runners {
         request_and_store_usb_device(shared, kind).await
     }
 
-    async fn request_and_store_usb_device(
+    fn store_requested_usb_device(
         shared: &Rc<RefCell<SharedHardwareState>>,
-        _kind: SourceKind,
+        res: Result<webusb::UsbDeviceInfo, String>,
     ) -> Result<webusb::UsbDeviceInfo, String> {
-        let filters = webusb::all_filters_json();
-        match webusb::io::request_device(&filters).await {
+        match res {
             Ok(dev) => {
                 let id = dev.id;
                 let basic = super::autodetect::detect_usb_basic(&dev);
                 let mut st = shared.borrow_mut();
                 st.selected_usb_id = Some(id);
-                if !st.paired_usb_devices.iter().any(|d| d.id == id) {
+                if let Some(existing) = st.paired_usb_devices.iter_mut().find(|d| d.id == id) {
+                    *existing = dev.clone();
+                } else {
                     st.paired_usb_devices.push(dev.clone());
                 }
                 if let Some(det) = basic {
@@ -1151,12 +1182,20 @@ mod wasm_runners {
             }
             Err(err) => {
                 if err.contains("No device selected") || err.contains("NotFoundError") {
-                    Err("No WebUSB SDR selected. Plug in your USB SDR and click 'Pair USB SDR' or 'Auto'.".to_string())
+                    Err("No WebUSB SDR selected. Plug in your USB SDR via OTG/USB and tap Play or 'Pair USB SDR'.".to_string())
                 } else {
                     Err(err)
                 }
             }
         }
+    }
+
+    async fn request_and_store_usb_device(
+        shared: &Rc<RefCell<SharedHardwareState>>,
+        _kind: SourceKind,
+    ) -> Result<webusb::UsbDeviceInfo, String> {
+        let filters = webusb::all_filters_json();
+        store_requested_usb_device(shared, webusb::io::request_device(&filters).await)
     }
 
     fn is_stale_usb_handle_error(err: &str) -> bool {
@@ -1171,8 +1210,9 @@ mod wasm_runners {
         mut settings: SourceSettings,
         initial_freq_hz: u64,
         ctx: egui::Context,
+        pre_requested: Option<js_sys::Promise>,
     ) -> Result<(), String> {
-        let dev_info = resolve_usb_device(&shared, settings.kind).await?;
+        let dev_info = resolve_usb_device(&shared, settings.kind, pre_requested).await?;
         if let Some(actual_kind) = SourceKind::detect_from_usb(&dev_info) {
             if actual_kind != settings.kind {
                 if let Some(det) = super::autodetect::detect_usb_basic(&dev_info) {
@@ -1196,6 +1236,7 @@ mod wasm_runners {
             }
         }
         let dev_id = dev_info.id;
+        let _ = js_bridge::js_webusb_acquire_stream_owner(dev_id).await;
         let res = run_webusb_session_inner(
             shared.clone(),
             settings.clone(),
@@ -1204,6 +1245,7 @@ mod wasm_runners {
             dev_info,
         )
         .await;
+        js_bridge::js_webusb_set_stream_owner(dev_id, false);
 
         match res {
             Err(ref err) if is_stale_usb_handle_error(err) => {
@@ -1225,6 +1267,7 @@ mod wasm_runners {
 
                 let fresh_dev = request_and_store_usb_device(&shared, settings.kind).await?;
                 let fresh_id = fresh_dev.id;
+                let _ = js_bridge::js_webusb_acquire_stream_owner(fresh_id).await;
                 let retry_res = run_webusb_session_inner(
                     shared,
                     settings,
@@ -1233,6 +1276,7 @@ mod wasm_runners {
                     fresh_dev,
                 )
                 .await;
+                js_bridge::js_webusb_set_stream_owner(fresh_id, false);
                 if retry_res.is_err() {
                     js_bridge::js_webusb_stop_bulk_stream(fresh_id);
                     webusb::io::close(fresh_id).await;
@@ -1380,8 +1424,42 @@ mod wasm_runners {
                     st.active_transport_label = "WebUSB Bulk (HackRF)".to_string();
                     st.status_message = "Streaming HackRF One via WebUSB".to_string();
                 }
+                ctx.request_repaint();
 
-                let mut iq_buf = Vec::new();
+                let stream_err: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+                let shared_cb = shared.clone();
+                let ctx_cb = ctx.clone();
+                let on_usb_chunk =
+                    Closure::<dyn FnMut(js_sys::Uint8Array)>::new(move |arr: js_sys::Uint8Array| {
+                        let bytes = arr.to_vec();
+                        if !bytes.is_empty() {
+                            let mut iq = Vec::new();
+                            webusb::hackrf::convert_i8_iq(&bytes, &mut iq);
+                            if !iq.is_empty() {
+                                shared_cb.borrow_mut().push_iq(iq, bytes.len());
+                                ctx_cb.request_repaint();
+                            }
+                        }
+                    });
+                let err_cb = stream_err.clone();
+                let shared_err = shared.clone();
+                let ctx_err = ctx.clone();
+                let on_usb_err = Closure::<dyn FnMut(String)>::new(move |msg: String| {
+                    *err_cb.borrow_mut() = Some(msg);
+                    shared_err.borrow_mut().stop_flag = true;
+                    ctx_err.request_repaint();
+                });
+
+                // Pipeline 6 concurrent Bulk IN URBs (automatically capped to 16 KB on Android OTG)
+                js_bridge::js_webusb_start_bulk_stream(
+                    dev.dev_id,
+                    dev.bulk_in_ep,
+                    65_536,
+                    6,
+                    on_usb_chunk.as_ref().unchecked_ref(),
+                    on_usb_err.as_ref().unchecked_ref(),
+                );
+
                 loop {
                     let cmds: Vec<LiveCommand> = {
                         let mut st = shared.borrow_mut();
@@ -1403,19 +1481,18 @@ mod wasm_runners {
                             }
                         }
                     }
-
-                    let bytes = webusb::io::bulk_in(dev.dev_id, dev.bulk_in_ep, 131_072).await?;
-                    if !bytes.is_empty() {
-                        webusb::hackrf::convert_i8_iq(&bytes, &mut iq_buf);
-                        shared
-                            .borrow_mut()
-                            .push_iq(std::mem::take(&mut iq_buf), bytes.len());
-                        ctx.request_repaint();
-                    }
+                    sleep_ms(20).await;
                 }
+
+                js_bridge::js_webusb_stop_bulk_stream(dev.dev_id);
+                drop(on_usb_chunk);
+                drop(on_usb_err);
                 let _ = dev.set_rx_mode(false).await;
                 let _ = dev.set_bias_tee(false).await;
                 webusb::io::close(dev_id).await;
+                if let Some(e) = stream_err.borrow_mut().take() {
+                    return Err(e);
+                }
                 Ok(())
             }
 
@@ -1799,6 +1876,10 @@ mod wasm_runners {
                     });
                 }
                 let active_dev_id = dev.dev_id;
+                if active_dev_id != dev_id {
+                    js_bridge::js_webusb_set_stream_owner(dev_id, false);
+                    let _ = js_bridge::js_webusb_acquire_stream_owner(active_dev_id).await;
+                }
 
                 let setup_res: Result<(), String> = async {
                     dev.set_sample_rate(settings.sample_rate_hz).await?;
@@ -1824,6 +1905,7 @@ mod wasm_runners {
                 }
                 .await;
                 if let Err(e) = setup_res {
+                    js_bridge::js_webusb_set_stream_owner(active_dev_id, false);
                     webusb::io::close(active_dev_id).await;
                     return Err(e);
                 }
@@ -1899,6 +1981,7 @@ mod wasm_runners {
                     js_bridge::js_webusb_stop_bulk_stream(active_dev_id);
                     drop(on_usb_chunk);
                     drop(on_usb_err);
+                    js_bridge::js_webusb_set_stream_owner(active_dev_id, false);
                     webusb::io::close(active_dev_id).await;
                     return Err(e);
                 }
@@ -1983,6 +2066,7 @@ mod wasm_runners {
                 drop(on_usb_chunk);
                 drop(on_usb_err);
                 let _ = dev.stop_stream().await;
+                js_bridge::js_webusb_set_stream_owner(active_dev_id, false);
                 webusb::io::close(active_dev_id).await;
                 if let Some(e) = stream_err.borrow_mut().take() {
                     return Err(e);
