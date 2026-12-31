@@ -393,6 +393,9 @@ impl TekkSdrApp {
         self.demod_cfg.mode = bm.mode;
         self.demod_cfg.bandwidth_hz = bm.bandwidth_hz;
         self.demod_cfg.snap_interval_hz = bm.mode.default_snap_hz();
+        if bm.mode != crate::dsp::demod::DemodMode::Wfm {
+            self.dsp.demod.rds.reset_station();
+        }
         self.tune_vfo(bm.frequency_hz);
     }
 
