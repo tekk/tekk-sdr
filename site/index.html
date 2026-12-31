@@ -14,12 +14,12 @@
 <meta property="og:site_name" content="TekkSDR">
 <meta property="og:image" content="https://sdr.om7tek.com/img/share.png">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"TekkSDR","softwareVersion":"0.2.4","description":"Browser-native Software-Defined Radio receiver written in Rust, WebAssembly, WebGL2, WebUSB, and WebAudio with RDS and pure-Rust rtl_433 ISM decoding.","url":"https://sdr.om7tek.com/","installUrl":"https://sdr.om7tek.com/demo/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web Browser (Chrome, Edge, Chromium, Brave)","isAccessibleForFree":true,"author":{"@type":"Person","name":"OM7TEK","url":"https://om7tek.com"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"TekkSDR","softwareVersion":"0.2.5","description":"Browser-native Software-Defined Radio receiver written in Rust, WebAssembly, WebGL2, WebUSB, and WebAudio with RDS and pure-Rust rtl_433 ISM decoding.","url":"https://sdr.om7tek.com/","installUrl":"https://sdr.om7tek.com/demo/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web Browser (Chrome, Edge, Chromium, Brave)","isAccessibleForFree":true,"author":{"@type":"Person","name":"OM7TEK","url":"https://om7tek.com"}}</script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/assets/site.css?v=3">
+<link rel="stylesheet" href="/assets/site.css?v=4">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -220,6 +220,7 @@
           <tr>
             <th>Device / Protocol</th>
             <th>Transport</th>
+            <th>Status</th>
             <th>Sample Formats &amp; Tuning</th>
             <th>Notes</th>
           </tr>
@@ -228,66 +229,77 @@
           <tr>
             <td class="em">RTL-SDR</td>
             <td><span class="badge">WebUSB</span></td>
+            <td><span class="badge ok">Supported</span></td>
             <td><code>uint8</code> IQ &middot; 250 kS/s &ndash; 3.2 MS/s</td>
             <td>RTL2832U + R820T/R828D, RTL-SDR Blog v3/v4 HF direct sampling &amp; bias-tee GPIO, hardware &amp; digital AGC, PPM correction</td>
           </tr>
           <tr>
             <td class="em">RX-888 / MkII / SDDC</td>
             <td><span class="badge">WebUSB</span></td>
+            <td><span class="badge beta">Beta</span></td>
             <td><code>int16</code> 32/64M ADC + real-to-IQ DDC &middot; 2 &ndash; 16 MS/s</td>
             <td>RX-888, MkII, MkIII, RX-666, RX-999, BBRF103, HF103; automatic Cypress FX3 RAM firmware loader, LTC2208 HF direct sampling + R828D VHF/UHF</td>
           </tr>
           <tr>
             <td class="em">SDRplay RSP / Mirics</td>
             <td><span class="badge">WebUSB</span></td>
+            <td><span class="badge ok">Supported</span></td>
             <td>14/12/10+2/8-bit framed IQ &middot; 2 &ndash; 10 MS/s</td>
             <td>RSP1, RSP1A, RSP1B, RSP2/pro, RSPduo, RSPdx/R2 &amp; MSi2500; automatic Mask-ROM <code>MSI2500-PPS</code> RAM firmware upload with EEPROM serial persistence, <code>MCP23S18</code> RF filters/LNA/notches/Bias-T, Bulk &amp; Isochronous</td>
           </tr>
           <tr>
             <td class="em">Airspy R2 / Mini</td>
             <td><span class="badge">WebUSB</span></td>
+            <td><span class="badge ok">Supported</span></td>
             <td><code>int16</code> 12-bit real IF + half-band DDC &middot; 3 &ndash; 10 MS/s</td>
             <td>24 &ndash; 1750 MHz, pipelined high-speed Bulk URBs, independent LNA / Mixer / VGA gain control, bias-tee, and hardware AGC</td>
           </tr>
           <tr>
             <td class="em">Airspy HF+ / Discovery</td>
             <td><span class="badge">WebUSB</span></td>
+            <td><span class="badge beta">Beta</span></td>
             <td><code>int16</code> IQ + sub-kHz NCO &middot; 192 &ndash; 912 kS/s</td>
             <td>9 kHz &ndash; 31 MHz &amp; 60 &ndash; 260 MHz, factory flash calibration, HF AGC, +6 dB preamp, 0&ndash;48 dB attenuator</td>
           </tr>
           <tr>
             <td class="em">HackRF One</td>
             <td><span class="badge">WebUSB</span></td>
+            <td><span class="badge beta">Beta</span></td>
             <td><code>int8</code> IQ &middot; 2 &ndash; 20 MS/s</td>
             <td>1 MHz &ndash; 6 GHz, RF amp (+14 dB), LNA (0&ndash;40 dB), baseband VGA (0&ndash;62 dB), antenna port bias-tee</td>
           </tr>
           <tr>
             <td class="em">ADALM-Pluto</td>
             <td><span class="badge">WebUSB</span></td>
+            <td><span class="badge beta">Beta</span></td>
             <td><code>int16</code> IQ &middot; 521 kS/s &ndash; 6 MS/s</td>
             <td>AD9361/AD9363 70 MHz &ndash; 6 GHz direct USB bulk IIOD streaming, hardware AGC &amp; manual gain</td>
           </tr>
           <tr>
             <td class="em">Nuand bladeRF 1.0 / 2.0</td>
             <td><span class="badge">WebUSB</span></td>
+            <td><span class="badge beta">Beta</span></td>
             <td><code>SC16 Q11</code> 12-bit IQ &middot; 2 &ndash; 20 MS/s</td>
             <td>bladeRF x40/x115 (LMS6002D) &amp; 2.0 micro xA4/xA5/xA9 (AD9361), NIOS-II retune, hardware AGC &amp; bias-tee</td>
           </tr>
           <tr>
             <td class="em">LimeSDR USB / Mini</td>
             <td><span class="badge">WebUSB</span></td>
+            <td><span class="badge beta">Beta</span></td>
             <td>12/16-bit FPGA MIMO IQ &middot; 2 &ndash; 15.36 MS/s</td>
             <td>Cypress FX3 &amp; FTDI FT601 LMS64C protocol, LMS7002M SXR synthesizer, LNAH/LNAL/LNAW RF path selection</td>
           </tr>
           <tr>
             <td class="em">FUNcube / USB Audio IQ</td>
             <td><span class="badge">WebHID + Audio</span></td>
+            <td><span class="badge beta">Beta</span></td>
             <td><code>float32</code> stereo IQ &middot; 48 / 96 / 192 kS/s</td>
             <td>WebHID VFO/LNA/IF control for FUNcube Pro/Pro+, plus stereo USB Audio IQ for SoftRock, QRP Labs QDX/QMX, Peaberry &amp; KX2/KX3</td>
           </tr>
           <tr>
             <td class="em">WebSocket IQ Stream</td>
             <td><span class="badge net">WebSocket</span></td>
+            <td><span class="badge beta">Beta</span></td>
             <td><code>cs16</code> / <code>cu8</code> / <code>cs8</code> / <code>cf32</code> IQ</td>
             <td>Direct browser <code>ws://</code> (Chrome Local Network Access) &amp; <code>wss://</code> IQ streams with optional JSON tune/gain control</td>
           </tr>
@@ -372,7 +384,7 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
       </a>
       <p>Browser-native Software-Defined Radio written in Rust &amp; WebAssembly by <a href="https://om7tek.com">OM7TEK</a>. UI &amp; workflow inspired by SDR++; landing page layout adapted from the Ferrite design system.</p>
       <div class="fine">
-        <p>Copyright 2026 OM7TEK &middot; TekkSDR v0.2.4 &middot; sdr.om7tek.com</p>
+        <p>Copyright 2026 OM7TEK &middot; TekkSDR v0.2.5 &middot; sdr.om7tek.com</p>
       </div>
     </div>
     <ul class="foot-links">

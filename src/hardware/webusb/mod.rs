@@ -27,23 +27,7 @@ pub struct UsbDeviceInfo {
 
 impl UsbDeviceInfo {
     pub fn display_label(&self) -> String {
-        let sdrplay_known = sdrplay::matches_vid_pid(self.vendor_id, self.product_id);
-        let base_name: String = if sdrplay_known {
-            let model_str = sdrplay::variant_name_with_serial(
-                self.vendor_id,
-                self.product_id,
-                &self.serial_number,
-            );
-            if self.product_name.contains("MSI2500") {
-                format!("{model_str} (RAM FW)")
-            } else {
-                model_str.to_string()
-            }
-        } else if self.product_name.is_empty() || self.product_name == "USB SDR Device" {
-            "USB SDR Device".to_string()
-        } else {
-            self.product_name.clone()
-        };
+        let base_name = crate::hardware::autodetect::friendly_usb_base_name(self);
 
         if self.serial_number.is_empty() {
             format!(
@@ -60,7 +44,8 @@ impl UsbDeviceInfo {
 }
 
 /// Builds a combined WebUSB `filters` JSON array covering every supported USB SDR family
-/// so users can click `Auto` once to pair and auto-detect any connected USB receiver.
+/// (including FUNcube composite USB HID+Audio receivers) so users can click `Auto` or
+/// `Pair USB SDR` once to pair and auto-detect any connected USB receiver.
 pub fn all_filters_json() -> String {
     let mut merged = Vec::<serde_json::Value>::new();
     for raw in [
@@ -73,6 +58,7 @@ pub fn all_filters_json() -> String {
         plutosdr::FILTERS_JSON,
         bladerf::FILTERS_JSON,
         limesdr::FILTERS_JSON,
+        funcube::FILTERS_JSON,
     ] {
         if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(raw) {
             for item in arr {

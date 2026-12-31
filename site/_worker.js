@@ -7,7 +7,7 @@
 //     * Aviation: OpenStreetMap ICAO aerodromes + OurAirports verified airport-frequencies.csv
 //   - /api/repeaters & /demo/api/repeaters: Backward-compatible nearby repeater endpoint
 
-const USER_AGENT = "TekkSDR/0.2.4 (+https://sdr.om7tek.com)";
+const USER_AGENT = "TekkSDR/0.2.5 (+https://sdr.om7tek.com)";
 const HEARHAM_URL = "https://hearham.com/api/repeaters/v1";
 const SZR_REPEATERS_URL = "https://hamradio.sk/prevadzka/om-prevadzace/";
 const OURAIRPORTS_FREQ_URL = "https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv";

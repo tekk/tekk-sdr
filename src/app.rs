@@ -34,6 +34,7 @@ pub struct TelemetrySnapshot {
     pub transport: String,
     pub last_error: Option<String>,
     pub paired_usb_devices: Vec<String>,
+    pub detected_device_model: Option<String>,
     pub detected_sdrplay_model: Option<String>,
     pub sample_rate_hz: u32,
     pub center_freq_hz: u64,
@@ -155,7 +156,8 @@ pub struct TekkSdrApp {
     pending_geo_update: Rc<RefCell<Option<GeoLocationInfo>>>,
     software_warning_dismissed: bool,
     mobile_layout_initialized: bool,
-    last_auto_switched_usb_id: Option<u32>,
+    known_usb_ids: Vec<u32>,
+    auto_switched_funcube_once: bool,
 
     last_fft_instant: Instant,
     last_rate_instant: Instant,
@@ -207,7 +209,8 @@ impl TekkSdrApp {
             pending_geo_update: Rc::new(RefCell::new(None)),
             software_warning_dismissed: false,
             mobile_layout_initialized: false,
-            last_auto_switched_usb_id: None,
+            known_usb_ids: Vec::new(),
+            auto_switched_funcube_once: false,
             last_fft_instant: now,
             last_rate_instant: now,
         };
@@ -443,67 +446,124 @@ impl TekkSdrApp {
             self.hardware.refresh_paired_usb();
             ctx.request_repaint();
         }
+        if js_bridge::js_take_hid_or_audio_hotplug_dirty() {
+            self.hardware.refresh_paired_hid();
+            self.hardware.refresh_audio_iq_inputs();
+            ctx.request_repaint();
+        }
 
         if !self.hardware.is_running() {
-            let (auto_kind, auto_rsp_preset, fallback_usb_switch) = {
+            let (auto_kind, auto_rsp_preset, auto_det_preset, hotplug_switch, rate_fixup) = {
                 let mut st = self.hardware.shared.borrow_mut();
                 let k = st.pending_autodetect_kind.take();
                 let p = st.pending_sdrplay_preset.take();
-                let has_cur = st
+                let det_p = st.pending_detected_preset.take();
+
+                let newly_plugged = st
+                    .paired_usb_devices
+                    .iter()
+                    .find(|d| !self.known_usb_ids.contains(&d.id))
+                    .cloned();
+                self.known_usb_ids = st.paired_usb_devices.iter().map(|d| d.id).collect();
+                if st.paired_hid_devices.is_empty() {
+                    self.auto_switched_funcube_once = false;
+                }
+
+                let has_cur_usb = st
                     .paired_usb_devices
                     .iter()
                     .any(|d| self.source_cfg.kind.matches_usb_device(d));
-                let fallback = if k.is_none() && self.source_cfg.kind.is_webusb() && !has_cur {
-                    // Prefer an authorized SDRplay/Mirics device first, else the first connected WebUSB SDR
-                    st.paired_usb_devices
-                        .iter()
-                        .find(|d| SourceKind::SdrplayUsb.matches_usb_device(d))
-                        .or_else(|| st.paired_usb_devices.first())
-                        .and_then(|d| {
-                            if self.last_auto_switched_usb_id != Some(d.id) {
-                                SourceKind::detect_from_usb(d).map(|dk| (d.id, dk))
-                            } else {
-                                None
-                            }
-                        })
+                let has_cur_funcube = self.source_cfg.kind == SourceKind::FuncubeAudioUsb
+                    && (!st.paired_hid_devices.is_empty()
+                        || has_cur_usb
+                        || st
+                            .detected_for_kind(SourceKind::FuncubeAudioUsb)
+                            .is_some());
+
+                let switch_target = if k.is_some() {
+                    None
+                } else if let Some(ref new_dev) = newly_plugged {
+                    st.selected_usb_id = Some(new_dev.id);
+                    SourceKind::detect_from_usb(new_dev).map(|dk| (Some(new_dev.id), dk))
+                } else if self.source_cfg.kind != SourceKind::WebSocketIq
+                    && !has_cur_usb
+                    && !has_cur_funcube
+                {
+                    if let Some(first_usb) = st.paired_usb_devices.first().cloned() {
+                        st.selected_usb_id = Some(first_usb.id);
+                        SourceKind::detect_from_usb(&first_usb).map(|dk| (Some(first_usb.id), dk))
+                    } else if !st.paired_hid_devices.is_empty() && !self.auto_switched_funcube_once {
+                        self.auto_switched_funcube_once = true;
+                        Some((None, SourceKind::FuncubeAudioUsb))
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
-                (k, p, fallback)
+
+                let active_rate_fix = st
+                    .detected_for_kind(self.source_cfg.kind)
+                    .filter(|d| {
+                        !d.supported_rates_hz.is_empty()
+                            && !d.supported_rates_hz.contains(&self.source_cfg.sample_rate_hz)
+                    })
+                    .map(|d| d.recommended_rate_hz);
+
+                (k, p, det_p, switch_target, active_rate_fix)
             };
 
             if let Some(new_kind) = auto_kind {
                 log::info!(
-                    "[TekkSDR] Auto-selected WebUSB source: {}",
+                    "[TekkSDR] Auto-selected SDR source: {}",
                     new_kind.label()
                 );
                 self.source_cfg.kind = new_kind;
                 self.source_cfg.sample_rate_hz = new_kind.default_sample_rate_hz();
                 self.hardware.on_source_kind_changed(new_kind);
                 ctx.request_repaint();
-            } else if let Some((usb_id, new_kind)) = fallback_usb_switch {
-                self.last_auto_switched_usb_id = Some(usb_id);
-                log::info!(
-                    "[TekkSDR] Auto-detected connected WebUSB device -> switched source to {}",
-                    new_kind.label()
-                );
-                self.source_cfg.kind = new_kind;
-                self.source_cfg.sample_rate_hz = new_kind.default_sample_rate_hz();
-                self.hardware.on_source_kind_changed(new_kind);
+            } else if let Some((_usb_id, new_kind)) = hotplug_switch {
+                if self.source_cfg.kind != new_kind {
+                    log::info!(
+                        "[TekkSDR] Auto-detected connected SDR -> switched source to {}",
+                        new_kind.label()
+                    );
+                    self.source_cfg.kind = new_kind;
+                    self.source_cfg.sample_rate_hz = new_kind.default_sample_rate_hz();
+                    self.hardware.on_source_kind_changed(new_kind);
+                    ctx.request_repaint();
+                }
+            }
+
+            if let Some(det) = auto_det_preset {
+                if det.kind == self.source_cfg.kind {
+                    crate::hardware::autodetect::apply_detected_preset(&mut self.source_cfg, &det);
+                    log::info!(
+                        "[TekkSDR] Applied auto-detected presets for {} (rate={} S/s, state={})",
+                        det.model_name,
+                        self.source_cfg.sample_rate_hz,
+                        det.state_badge
+                    );
+                    ctx.request_repaint();
+                }
+            } else if let Some(fix_sr) = rate_fixup {
+                self.source_cfg.sample_rate_hz = fix_sr;
                 ctx.request_repaint();
             }
 
             if let Some(rsp_model) = auto_rsp_preset {
-                self.source_cfg.apply_sdrplay_model_preset(rsp_model);
-                log::info!(
-                    "[SDRplay] Applied hardware presets for {} (rate={} S/s, gain={} dB, notch={}, bias_t={})",
-                    rsp_model.display_name(),
-                    self.source_cfg.sample_rate_hz,
-                    self.source_cfg.sdrplay_gain_db,
-                    rsp_model.has_notch(),
-                    rsp_model.has_bias_tee()
-                );
-                ctx.request_repaint();
+                if self.source_cfg.kind == SourceKind::SdrplayUsb {
+                    self.source_cfg.apply_sdrplay_model_preset(rsp_model);
+                    log::info!(
+                        "[SDRplay] Applied hardware presets for {} (rate={} S/s, gain={} dB, notch={}, bias_t={})",
+                        rsp_model.display_name(),
+                        self.source_cfg.sample_rate_hz,
+                        self.source_cfg.sdrplay_gain_db,
+                        rsp_model.has_notch(),
+                        rsp_model.has_bias_tee()
+                    );
+                    ctx.request_repaint();
+                }
             }
         }
 
@@ -662,6 +722,9 @@ impl TekkSdrApp {
                     .iter()
                     .map(|d| d.display_label())
                     .collect(),
+                detected_device_model: st
+                    .detected_for_kind(self.source_cfg.kind)
+                    .map(|d| d.model_name.clone()),
                 detected_sdrplay_model: st
                     .detected_sdrplay
                     .as_ref()

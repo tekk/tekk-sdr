@@ -10,6 +10,7 @@ use crate::dsp::fft::{FftWindow, SpectrumEngine};
 use crate::dsp::rds::{RdsCharset, RdsSnapshot};
 use crate::dsp::rtl433::IsmDecoderEngine;
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
+use crate::hardware::autodetect::{self, DetectedSdrDevice};
 use crate::hardware::js_bridge;
 use crate::hardware::network::{
     AddressSpaceKind, LocalNetworkPermState, WsIqFormat, WS_SAMPLE_RATES,
@@ -123,22 +124,49 @@ pub fn show_sidebar(
             // ================================================================
             sdrpp_module_section(ui, "mod_source", "Source", &mut collapse.source_open, |ui| {
                 let is_running = hardware.is_running();
+                let can_auto =
+                    js_bridge::js_webusb_supported() || js_bridge::js_webhid_supported();
 
                 ui.add_enabled_ui(!is_running, |ui| {
-                    egui::ComboBox::from_id_salt("source_kind_combo")
-                        .width(ui.available_width())
-                        .selected_text(source_cfg.kind.label())
-                        .show_ui(ui, |ui| {
-                            for k in SourceKind::ALL {
-                                if ui
-                                    .selectable_value(&mut source_cfg.kind, k, k.label())
-                                    .changed()
-                                {
-                                    source_cfg.sample_rate_hz = k.default_sample_rate_hz();
-                                    hardware.on_source_kind_changed(k);
+                    ui.horizontal(|ui| {
+                        let combo_w = if can_auto {
+                            (ui.available_width() - 48.0).max(110.0)
+                        } else {
+                            ui.available_width()
+                        };
+                        egui::ComboBox::from_id_salt("source_kind_combo")
+                            .width(combo_w)
+                            .selected_text(source_cfg.kind.label())
+                            .show_ui(ui, |ui| {
+                                for k in SourceKind::ALL {
+                                    if ui
+                                        .selectable_value(&mut source_cfg.kind, k, k.label())
+                                        .changed()
+                                    {
+                                        source_cfg.sample_rate_hz = k.default_sample_rate_hz();
+                                        hardware.on_source_kind_changed(k);
+                                        let det = hardware
+                                            .shared
+                                            .borrow()
+                                            .detected_for_kind(k)
+                                            .cloned();
+                                        if let Some(ref d) = det {
+                                            autodetect::apply_detected_preset(source_cfg, d);
+                                        }
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        if can_auto
+                            && ui
+                                .button("Auto")
+                                .on_hover_text(
+                                    "Auto-detect any connected SDR receiver and apply its hardware presets",
+                                )
+                                .clicked()
+                        {
+                            hardware.auto_detect_usb_device();
+                        }
+                    });
                 });
 
                 ui.add_space(4.0);
@@ -1144,7 +1172,7 @@ fn show_webusb_controls(
     });
 
     {
-        let mut switched_rsp_dev = None;
+        let mut switched_usb_dev = None;
         {
             let mut st = hardware.shared.borrow_mut();
             let matching: Vec<_> = st
@@ -1172,29 +1200,72 @@ fn show_webusb_controls(
                                         d.display_label(),
                                     )
                                     .changed()
-                                    && cfg.kind == SourceKind::SdrplayUsb
                                 {
-                                    switched_rsp_dev = Some(d.clone());
+                                    switched_usb_dev = Some(d.clone());
                                 }
                             }
                         });
                 });
             }
         }
-        if let Some(d) = switched_rsp_dev {
-            let info = sdrplay::SdrplayDetectedInfo::from_usb_basic(
-                d.vendor_id,
-                d.product_id,
-                &d.serial_number,
-                &d.product_name,
-            );
-            cfg.apply_sdrplay_model_preset(info.model);
-            hardware.shared.borrow_mut().record_sdrplay_detection(info);
+        if let Some(d) = switched_usb_dev {
+            let det = {
+                let st = hardware.shared.borrow();
+                st.detected_devices
+                    .iter()
+                    .find(|det| det.usb_id == Some(d.id))
+                    .cloned()
+            }
+            .or_else(|| autodetect::detect_usb_basic(&d));
+            if let Some(det) = det {
+                autodetect::apply_detected_preset(cfg, &det);
+                hardware.shared.borrow_mut().record_detected_device(det);
+            }
         }
     }
 
-    // Sample Rate Dropdown
-    let rates: &[(u32, &str)] = match cfg.kind {
+    let active_detected: Option<DetectedSdrDevice> = {
+        let st = hardware.shared.borrow();
+        let selected_dev = st
+            .selected_usb_id
+            .and_then(|id| {
+                st.paired_usb_devices
+                    .iter()
+                    .find(|d| d.id == id && cfg.kind.matches_usb_device(d))
+            })
+            .or_else(|| {
+                st.paired_usb_devices
+                    .iter()
+                    .find(|d| cfg.kind.matches_usb_device(d))
+            });
+        if let Some(dev) = selected_dev {
+            st.detected_devices
+                .iter()
+                .find(|det| det.usb_id == Some(dev.id))
+                .cloned()
+                .or_else(|| autodetect::detect_usb_basic(dev))
+        } else if is_running {
+            st.detected_for_kind(cfg.kind).cloned()
+        } else {
+            None
+        }
+    };
+
+    if let Some(ref det) = active_detected {
+        show_detected_sdr_card(ui, det);
+        ui.add_space(3.0);
+    } else if supported {
+        ui.label(
+            RichText::new(
+                "Click 'Pair USB SDR' or 'Auto' to auto-detect connected receiver & presets.",
+            )
+            .small()
+            .color(theme::TEXT_MUTED),
+        );
+    }
+
+    // Sample Rate Dropdown (uses probed hardware rates when reported by the connected board)
+    let static_rates: &[(u32, &str)] = match cfg.kind {
         SourceKind::RtlSdrUsb => rtlsdr::SAMPLE_RATES,
         SourceKind::Rx888Usb => rx888::SAMPLE_RATES,
         SourceKind::SdrplayUsb => sdrplay::SAMPLE_RATES,
@@ -1206,19 +1277,41 @@ fn show_webusb_controls(
         SourceKind::LimeSdrUsb => limesdr::SAMPLE_RATES,
         _ => rtlsdr::SAMPLE_RATES,
     };
+    let dynamic_rates: Vec<(u32, String)> = active_detected
+        .as_ref()
+        .filter(|det| !det.supported_rates_hz.is_empty())
+        .map(|det| {
+            det.supported_rates_hz
+                .iter()
+                .map(|&sr| {
+                    let lbl = static_rates
+                        .iter()
+                        .find(|(s, _)| *s == sr)
+                        .map(|(_, l)| (*l).to_string())
+                        .unwrap_or_else(|| DetectedSdrDevice::format_rate_label(sr));
+                    (sr, lbl)
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            static_rates
+                .iter()
+                .map(|&(sr, l)| (sr, l.to_string()))
+                .collect()
+        });
     ui.add_enabled_ui(!is_running, |ui| {
         ui.horizontal(|ui| {
             ui.label("Sample Rate");
-            let cur_lbl = rates
+            let cur_lbl = dynamic_rates
                 .iter()
                 .find(|(sr, _)| *sr == cfg.sample_rate_hz)
-                .map(|(_, l)| *l)
-                .unwrap_or("Custom");
+                .map(|(_, l)| l.clone())
+                .unwrap_or_else(|| DetectedSdrDevice::format_rate_label(cfg.sample_rate_hz));
             egui::ComboBox::from_id_salt("usb_sr_combo")
                 .selected_text(cur_lbl)
                 .show_ui(ui, |ui| {
-                    for &(sr, lbl) in rates {
-                        ui.selectable_value(&mut cfg.sample_rate_hz, sr, lbl);
+                    for (sr, lbl) in &dynamic_rates {
+                        ui.selectable_value(&mut cfg.sample_rate_hz, *sr, lbl);
                     }
                 });
         });
@@ -1363,87 +1456,13 @@ fn show_webusb_controls(
             );
         }
         SourceKind::SdrplayUsb => {
-            let detected_rsp: Option<sdrplay::SdrplayDetectedInfo> = {
-                let st = hardware.shared.borrow();
-                let selected_dev = st
-                    .selected_usb_id
-                    .and_then(|id| {
-                        st.paired_usb_devices
-                            .iter()
-                            .find(|d| d.id == id && SourceKind::SdrplayUsb.matches_usb_device(d))
-                    })
-                    .or_else(|| {
-                        st.paired_usb_devices
-                            .iter()
-                            .find(|d| SourceKind::SdrplayUsb.matches_usb_device(d))
-                    });
-                match (&st.detected_sdrplay, selected_dev) {
-                    (Some(det), Some(dev))
-                        if det.vid == dev.vendor_id && det.pid == dev.product_id =>
-                    {
-                        Some(det.clone())
-                    }
-                    (_, Some(dev)) => Some(sdrplay::SdrplayDetectedInfo::from_usb_basic(
-                        dev.vendor_id,
-                        dev.product_id,
-                        &dev.serial_number,
-                        &dev.product_name,
-                    )),
-                    (Some(det), None) if is_running => Some(det.clone()),
-                    _ => None,
-                }
-            };
+            let detected_rsp = active_detected
+                .as_ref()
+                .and_then(|d| d.sdrplay_info.clone())
+                .or_else(|| hardware.shared.borrow().detected_sdrplay.clone());
 
             if let Some(ref info) = detected_rsp {
                 cfg.sanitize_for_sdrplay_model(info.model);
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(15, 22, 27))
-                    .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(2))
-                    .inner_margin(egui::Margin::symmetric(6, 4))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new("Detected:")
-                                    .small()
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.label(
-                                RichText::new(info.model.display_name())
-                                    .small()
-                                    .strong()
-                                    .color(theme::PLAY_GREEN),
-                            );
-                            if !info.serial.is_empty() {
-                                ui.label(
-                                    RichText::new(format!("[{}]", info.serial))
-                                        .small()
-                                        .monospace()
-                                        .color(theme::ACCENT_CYAN),
-                                );
-                            }
-                        });
-                        ui.label(
-                            RichText::new(format!(
-                                "{:04x}:{:04x} - {}",
-                                info.vid,
-                                info.pid,
-                                info.fw_state.badge()
-                            ))
-                            .small()
-                            .color(theme::TEXT_MUTED),
-                        );
-                    });
-                ui.add_space(3.0);
-            } else {
-                ui.label(
-                    RichText::new(
-                        "Click 'Pair USB SDR' or 'Auto' to auto-detect RSP1 / clone / RSP1A / 1B / 2 / duo / dx.",
-                    )
-                    .small()
-                    .color(theme::TEXT_MUTED),
-                );
             }
 
             let active_model = detected_rsp.as_ref().map(|d| d.model);
@@ -1618,6 +1637,44 @@ fn show_webusb_controls(
     }
 }
 
+fn show_detected_sdr_card(ui: &mut Ui, det: &DetectedSdrDevice) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(15, 22, 27))
+        .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+        .corner_radius(CornerRadius::same(2))
+        .inner_margin(egui::Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Detected:")
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.label(
+                    RichText::new(&det.model_name)
+                        .small()
+                        .strong()
+                        .color(theme::PLAY_GREEN),
+                );
+                if !det.serial.is_empty() {
+                    ui.label(
+                        RichText::new(format!("[{}]", det.serial))
+                            .small()
+                            .monospace()
+                            .color(theme::ACCENT_CYAN),
+                    );
+                }
+            });
+            let detail = if det.vid != 0 || det.pid != 0 {
+                format!("{:04x}:{:04x} - {}", det.vid, det.pid, det.state_badge)
+            } else {
+                det.state_badge.clone()
+            };
+            ui.label(RichText::new(detail).small().color(theme::TEXT_MUTED));
+        });
+}
+
 fn show_funcube_audio_controls(
     ui: &mut Ui,
     cfg: &mut SourceSettings,
@@ -1626,9 +1683,13 @@ fn show_funcube_audio_controls(
     actions: &mut SidebarActions,
 ) {
     let hid_supported = js_bridge::js_webhid_supported();
-    let (hid_label, inputs) = {
+    let (hid_label, inputs, detected_fcd) = {
         let st = hardware.shared.borrow();
-        (st.funcube_hid_label.clone(), st.audio_iq_inputs.clone())
+        (
+            st.funcube_hid_label.clone(),
+            st.audio_iq_inputs.clone(),
+            st.detected_for_kind(SourceKind::FuncubeAudioUsb).cloned(),
+        )
     };
 
     ui.horizontal(|ui| {
@@ -1643,14 +1704,18 @@ fn show_funcube_audio_controls(
             hardware.pair_funcube_hid();
         }
         if icons::refresh_button(ui, egui::vec2(24.0, 20.0), !is_running)
-            .on_hover_text("Refresh USB stereo audio IQ input devices")
+            .on_hover_text("Refresh USB stereo audio IQ input devices & FUNcube HID")
             .clicked()
         {
+            hardware.refresh_paired_hid();
             hardware.refresh_audio_iq_inputs();
         }
     });
 
-    if let Some(lbl) = hid_label {
+    if let Some(ref det) = detected_fcd {
+        show_detected_sdr_card(ui, det);
+        ui.add_space(3.0);
+    } else if let Some(lbl) = hid_label {
         ui.label(
             RichText::new(format!("● WebHID: {lbl}"))
                 .small()

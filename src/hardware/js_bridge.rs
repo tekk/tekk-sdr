@@ -925,6 +925,8 @@ export async function js_fetch_binary_asset(url) {
 // ---------------- WebHID (FUNcube Dongle Pro / Pro+) & Raw Stereo USB Audio IQ ----------------
 
 let fcdHidDevice = null;
+let hidHotplugBound = false;
+let hidOrAudioHotplugDirty = false;
 let audioIqCapture = {
     ctx: null,
     stream: null,
@@ -934,11 +936,69 @@ let audioIqCapture = {
     active: false,
 };
 
+function ensureHidAndAudioHotplugListeners() {
+    if (hidHotplugBound) return;
+    hidHotplugBound = true;
+    try {
+        if (globalThis.navigator?.hid) {
+            navigator.hid.addEventListener('connect', () => {
+                hidOrAudioHotplugDirty = true;
+            });
+            navigator.hid.addEventListener('disconnect', (ev) => {
+                if (ev && ev.device && fcdHidDevice === ev.device) {
+                    fcdHidDevice = null;
+                }
+                hidOrAudioHotplugDirty = true;
+            });
+        }
+    } catch (_) {}
+    try {
+        if (globalThis.navigator?.mediaDevices?.addEventListener) {
+            navigator.mediaDevices.addEventListener('devicechange', () => {
+                hidOrAudioHotplugDirty = true;
+            });
+        }
+    } catch (_) {}
+}
+
+export function js_take_hid_or_audio_hotplug_dirty() {
+    ensureHidAndAudioHotplugListeners();
+    const dirty = hidOrAudioHotplugDirty;
+    hidOrAudioHotplugDirty = false;
+    return dirty;
+}
+
 export function js_webhid_supported() {
     return Boolean(globalThis.navigator && globalThis.navigator.hid);
 }
 
+export async function js_webhid_list_paired() {
+    ensureHidAndAudioHotplugListeners();
+    if (!js_webhid_supported()) {
+        return JSON.stringify([]);
+    }
+    try {
+        const granted = await navigator.hid.getDevices();
+        const fcds = (granted || []).filter(
+            (d) => d.vendorId === 0x04d8 && (d.productId === 0xfb56 || d.productId === 0xfb31)
+        );
+        if (!fcdHidDevice && fcds.length > 0) {
+            fcdHidDevice = fcds[0];
+        }
+        return JSON.stringify(
+            fcds.map((d) => ({
+                vendorId: d.vendorId >>> 0,
+                productId: d.productId >>> 0,
+                productName: d.productName || '',
+            }))
+        );
+    } catch (_) {
+        return JSON.stringify([]);
+    }
+}
+
 export async function js_webhid_pair_funcube() {
+    ensureHidAndAudioHotplugListeners();
     if (!js_webhid_supported()) {
         throw new Error('WebHID is not available in this browser (use Chromium/Chrome/Edge over HTTPS or localhost).');
     }
@@ -955,7 +1015,9 @@ export async function js_webhid_pair_funcube() {
     if (!fcdHidDevice.opened) {
         await fcdHidDevice.open();
     }
-    const name = fcdHidDevice.productName || 'FUNcube Dongle';
+    hidOrAudioHotplugDirty = true;
+    const fallbackName = fcdHidDevice.productId === 0xfb31 ? 'FUNcube Dongle Pro+' : 'FUNcube Dongle Pro';
+    const name = fcdHidDevice.productName || fallbackName;
     tekksdrLog('INF', 'WebHID', `Paired FUNcube WebHID device: ${name}`);
     return name;
 }
@@ -1649,6 +1711,9 @@ export async function js_fetch_local_rf_context() {
         pub async fn js_fetch_binary_asset(url: &str) -> Result<JsValue, JsValue>;
 
         pub fn js_webhid_supported() -> bool;
+        pub fn js_take_hid_or_audio_hotplug_dirty() -> bool;
+        #[wasm_bindgen(catch)]
+        pub async fn js_webhid_list_paired() -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch)]
         pub async fn js_webhid_pair_funcube() -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch)]
@@ -1729,6 +1794,9 @@ mod native_stub {
     }
     pub fn js_mark_known_rsp_serial(_serial: &str) {}
     pub fn js_webhid_supported() -> bool {
+        false
+    }
+    pub fn js_take_hid_or_audio_hotplug_dirty() -> bool {
         false
     }
     pub fn js_download_file(_filename: &str, _mime_type: &str, _bytes: &[u8]) {}

@@ -13,11 +13,28 @@
 
 use num_complex::Complex32;
 
+pub const FILTERS_JSON: &str = r#"[
+    {"vendorId": 1240, "productId": 64342},
+    {"vendorId": 1240, "productId": 64305}
+]"#;
+
 pub const SAMPLE_RATES: &[(u32, &str)] = &[
     (192_000, "192 kS/s (FCD Pro+ / 192k USB IQ)"),
     (96_000, "96 kS/s (FCD Pro / QDX / SoftRock)"),
     (48_000, "48 kS/s (QMX / Standard USB IQ)"),
 ];
+
+pub fn matches_vid_pid(vid: u16, pid: u16) -> bool {
+    matches!((vid, pid), (0x04d8, 0xfb56) | (0x04d8, 0xfb31))
+}
+
+pub fn variant_name(vid: u16, pid: u16) -> &'static str {
+    match (vid, pid) {
+        (0x04d8, 0xfb31) => "FUNcube Dongle Pro+",
+        (0x04d8, 0xfb56) => "FUNcube Dongle Pro",
+        _ => "FUNcube Dongle",
+    }
+}
 
 // FUNcube HID command opcodes (fcdhidcmd.h)
 pub const FCD_HID_CMD_SET_FREQUENCY_KHZ: u8 = 100;
