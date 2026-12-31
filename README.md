@@ -5,7 +5,8 @@
 [![Release](https://img.shields.io/github/v/tag/tekk/tekk-sdr?label=release&style=flat-square&color=2eb056)](https://github.com/tekk/tekk-sdr/tags)
 [![Rust + WASM](https://img.shields.io/badge/Rust-wasm32--unknown--unknown-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![WebUSB | WebHID | WebSocket](https://img.shields.io/badge/Transport-WebUSB_%7C_WebHID_%7C_WebSocket-3B82F6?style=flat-square)](https://sdr.om7tek.com/#hardware)
-[![License: MIT](https://img.shields.io/badge/License-MIT-9AA3AE?style=flat-square)](LICENSE)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-F5BE41?style=flat-square)](LICENSE)
+[![Sponsor @tekk](https://img.shields.io/badge/Sponsor-%40tekk-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/tekk)
 
 **TekkSDR** is a browser-native Software-Defined Radio (SDR) console inspired by **SDR++**, written from scratch in pure **Rust** (`eframe` / `egui` + WebGL2 `glow`) and compiled to **WebAssembly** (`wasm32-unknown-unknown`). Plug in a USB SDR receiver, open a Chromium browser tab, and demodulate live RF with zero local daemon or native installation.
 
@@ -53,6 +54,17 @@ cargo test
 ./build_pages.sh
 ```
 
-## License
+## Contributing (Humans & AI Coding Agents)
 
-Released under the [MIT License](LICENSE).
+Bug reports (with a `Debug Log` diagnostic export), hardware verification reports for `Beta` SDRs, and focused pull requests are welcome! Read **[CONTRIBUTING.md](CONTRIBUTING.md)** (written for both human engineers and autonomous coding agents) and **[AGENTS.md](AGENTS.md)** for the codebase map, WebUSB/Android OTG invariants, `egui 0.38` testing rules, and inbound contributor license grant.
+
+## Sponsoring
+
+If TekkSDR is useful in your shack, lab, or RF experiments, consider supporting ongoing SDR driver and DSP development via **[GitHub Sponsors (`@tekk`)](https://github.com/sponsors/tekk)**.
+
+## License & Commercial Licensing
+
+TekkSDR is dual-licensed (see **[LICENSE](LICENSE)**):
+
+- **Noncommercial Use ([PolyForm Noncommercial License 1.0.0](LICENSE)):** Source code is public and free to use, study, modify, and redistribute for personal, amateur radio, hobbyist, academic, educational, research, and nonprofit/public-sector noncommercial purposes.
+- **Commercial License:** Any commercial use — including selling TekkSDR or derivatives, bundling it with commercial SDR hardware, embedding its WebUSB drivers or Rust DSP in commercial products, running a commercial hosted service, or internal use by a for-profit company — requires a separate commercial license from **Peter Javorský (`OM7TEK`)** ([tekk.sk@gmail.com](mailto:tekk.sk@gmail.com) · [om7tek.com](https://om7tek.com)).

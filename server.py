@@ -609,7 +609,7 @@ def _cached_get_text(url: str, ttl: float = 3600.0, headers: dict | None = None,
     hit = _RF_CACHE.get(url)
     if hit and (now - hit[0]) < ttl:
         return hit[1]
-    hdrs = {"User-Agent": "TekkSDR/0.2.10 (+https://sdr.om7tek.com)"}
+    hdrs = {"User-Agent": "TekkSDR/0.2.11 (+https://sdr.om7tek.com)"}
     if headers:
         hdrs.update(headers)
     try:
