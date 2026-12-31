@@ -4,6 +4,7 @@ use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 
 use super::agc::{AgcMode, AgcProcessor, SquelchProcessor};
+use super::deinvert::{VoiceDeinvertConfig, VoiceDeinverter};
 use super::digital_voice::{DigitalVoiceDecoder, DmrSlotFilter, DvProtocolFilter};
 use super::filters::{
     BiquadLowPass, ComplexBandpassFir, DcBlocker, DeemphasisFilter, FractionalStereoResampler,
@@ -109,6 +110,14 @@ impl DemodMode {
             _ => (-0.5 * bw, 0.5 * bw),
         }
     }
+
+    /// Returns `true` for analog voice modes where frequency-inversion scramblers operate.
+    pub fn supports_voice_deinvert(self) -> bool {
+        matches!(
+            self,
+            DemodMode::Nfm | DemodMode::Am | DemodMode::Usb | DemodMode::Lsb
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -165,6 +174,8 @@ pub struct DemodConfig {
     pub dv_ams_analog_fallback: bool,
     #[serde(default = "default_true_bool")]
     pub dv_mute_encrypted: bool,
+    #[serde(default)]
+    pub deinvert: VoiceDeinvertConfig,
 }
 
 impl Default for DemodConfig {
@@ -185,6 +196,17 @@ impl Default for DemodConfig {
             dv_dmr_slot: DmrSlotFilter::Auto,
             dv_ams_analog_fallback: false,
             dv_mute_encrypted: true,
+            deinvert: VoiceDeinvertConfig::default(),
+        }
+    }
+}
+
+impl DemodConfig {
+    pub fn deinvert_top_pill(&self) -> Option<String> {
+        if self.mode.supports_voice_deinvert() && self.deinvert.enabled {
+            Some(format!("DEINV {}", self.deinvert.badge_text()))
+        } else {
+            None
         }
     }
 }
@@ -271,6 +293,7 @@ pub struct Demodulator {
     pub stereo_pilot_locked: bool,
     pub rds: RdsDecoder,
     pub dv: DigitalVoiceDecoder,
+    pub deinverter: VoiceDeinverter,
 }
 
 impl Default for Demodulator {
@@ -294,6 +317,7 @@ impl Default for Demodulator {
             stereo_pilot_locked: false,
             rds: RdsDecoder::default(),
             dv: DigitalVoiceDecoder::default(),
+            deinverter: VoiceDeinverter::default(),
         }
     }
 }
@@ -378,7 +402,12 @@ impl Demodulator {
                 self.stereo_pilot_locked = false;
                 let dev = (0.4 * cfg.bandwidth_hz).clamp(2_000.0, 15_000.0);
                 let fm_gain = if_sample_rate / (2.0 * PI * dev);
-                self.lpf_sum.configure(if_sample_rate, 3_600.0);
+                let audio_lpf_hz = if cfg.deinvert.enabled && cfg.deinvert.carrier_hz.is_finite() {
+                    (cfg.deinvert.carrier_hz + 350.0).clamp(3_600.0, 6_000.0)
+                } else {
+                    3_600.0
+                };
+                self.lpf_sum.configure(if_sample_rate, audio_lpf_hz);
                 let tau = if cfg.nfm_deemphasis { 300e-6 } else { 0.0 };
                 self.deemph_l.configure(if_sample_rate, tau);
 
@@ -484,6 +513,14 @@ impl Demodulator {
             out_left,
             out_right,
         );
+        if cfg.mode.supports_voice_deinvert() && cfg.deinvert.enabled {
+            self.deinverter.process_stereo_in_place(
+                &cfg.deinvert,
+                audio_sample_rate,
+                out_left,
+                out_right,
+            );
+        }
         self.squelch
             .apply_stereo(out_left, out_right, audio_sample_rate);
     }

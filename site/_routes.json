@@ -1,5 +1,5 @@
 {
   "version": 1,
-  "include": ["/api/*", "/demo/api/*"],
+  "include": ["/api/*", "/demo/api/*", "/assets/ourairports-vhf.tsv"],
   "exclude": []
 }

@@ -1,14 +1,14 @@
-// Cloudflare Pages Advanced Mode Worker for TekkSDR
-// Endpoints:
-//   - /api/rf-context & /demo/api/rf-context: Unified edge-cached verified worldwide RF directory
-//     * FM Broadcast: FMLIST / FM-DX national regulator database (maps.fmdx.org/api/?itu=..., all 181 ITU codes)
-//       + Radio-Browser FM frequency fallback for countries not in FMLIST (JP, KR, ZA, SG, MY, ID, KE, NG, etc.)
-//     * Amateur Repeaters: Official RepeaterBook API (when REPEATERBOOK_API_TOKEN is set),
-//       Official Slovak Amateur Radio Union SZR (hamradio.sk), and HearHam global directory
-//     * Aviation & Reverse Geo: Bundled OurAirports global VHF index (/assets/ourairports-vhf.tsv, 237 countries)
-//   - /api/repeaters & /demo/api/repeaters: Backward-compatible nearby repeater endpoint
+// Cloudflare Pages Advanced Mode Worker for TekkSDR (https://sdr.om7tek.com)
+// Locked down exclusively to same-origin TekkSDR WebAssembly client requests:
+//   - Strict Host whitelist (`sdr.om7tek.com` + localhost dev; blocks `*.pages.dev` API bypass)
+//   - Zero cross-origin CORS (`Access-Control-Allow-Origin` omitted; `OPTIONS` rejected)
+//   - Browser Fetch Metadata (`Sec-Fetch-Site: same-origin`, `Sec-Fetch-Mode`, `Sec-Fetch-Dest`),
+//     `Origin` / `Referer` verification, and `X-TekkSDR-Client: wasm-1` header attestation
+//   - Crawler, AI-bot, scraper, and CLI HTTP client blocking + `X-Robots-Tag: noindex, nofollow`
+//   - Per-IP sliding-window rate limiting + 0.05° grid quantization + regional `request.cf` geo-fence
+//   - Internal `/assets/ourairports-vhf.tsv` shielded from direct public downloading
 
-const USER_AGENT = "TekkSDR/0.5.1 (+https://sdr.om7tek.com)";
+const USER_AGENT = "TekkSDR/0.6.0 (+https://sdr.om7tek.com)";
 const HEARHAM_URL = "https://hearham.com/api/repeaters/v1";
 const SZR_REPEATERS_URL = "https://hamradio.sk/prevadzka/om-prevadzace/";
 const FMDX_API_BASE = "https://maps.fmdx.org/api/";
@@ -16,6 +16,121 @@ const RADIO_BROWSER_BASES = [
   "https://de1.api.radio-browser.info",
   "https://fi1.api.radio-browser.info",
 ];
+
+const ALLOWED_API_HOSTS = new Set(["sdr.om7tek.com", "localhost", "127.0.0.1"]);
+const ALLOWED_RF_QUERY_KEYS = new Set(["lat", "lon", "cc", "city"]);
+const MAX_UPSTREAM_BYTES = 6 * 1024 * 1024;
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQUESTS_PER_WINDOW = 10;
+const MAX_RATE_BUCKETS = 4096;
+
+const BOT_OR_CLI_UA_RE =
+  /(?:bot|crawl|spider|slurp|archiver|scrape|curl\/|wget\/|python-requests|python-urllib|aiohttp|httpx|go-http-client|java\/|libwww|axios\/|node-fetch|undici|okhttp|postman|insomnia|GPTBot|CCBot|ClaudeBot|Bytespider|Amazonbot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|HeadlessChrome|PhantomJS)/i;
+
+const API_SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet",
+};
+
+// Bounded per-isolate IP rate-limit counter map (keyed strictly by CF-Connecting-IP; never stores user data)
+const _IP_RATE_BUCKETS = new Map();
+
+function jsonError(status, message, extraHeaders = {}) {
+  return new Response(JSON.stringify({ error: message }), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "private, no-store",
+      ...API_SECURITY_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
+function isLocalDevHost(hostname) {
+  return hostname === "localhost" || hostname === "127.0.0.1";
+}
+
+function checkIpRateLimit(request) {
+  const ip = (request.headers.get("CF-Connecting-IP") || "local").trim();
+  const now = Date.now();
+  const existing = _IP_RATE_BUCKETS.get(ip);
+
+  if (existing && now - existing.windowStart < RATE_WINDOW_MS) {
+    existing.count += 1;
+    if (existing.count > RATE_MAX_REQUESTS_PER_WINDOW) {
+      return false;
+    }
+    return true;
+  }
+
+  if (_IP_RATE_BUCKETS.size >= MAX_RATE_BUCKETS) {
+    for (const [k, v] of _IP_RATE_BUCKETS) {
+      if (now - v.windowStart >= RATE_WINDOW_MS) {
+        _IP_RATE_BUCKETS.delete(k);
+      }
+      if (_IP_RATE_BUCKETS.size < MAX_RATE_BUCKETS - 256) break;
+    }
+    if (_IP_RATE_BUCKETS.size >= MAX_RATE_BUCKETS) {
+      const oldestKey = _IP_RATE_BUCKETS.keys().next().value;
+      if (oldestKey !== undefined) _IP_RATE_BUCKETS.delete(oldestKey);
+    }
+  }
+
+  _IP_RATE_BUCKETS.set(ip, { windowStart: now, count: 1 });
+  return true;
+}
+
+function verifySameOriginClientRequest(request, url, requireClientHeader = true) {
+  if (!ALLOWED_API_HOSTS.has(url.hostname)) {
+    return { ok: false, status: 403, reason: "Forbidden host" };
+  }
+
+  const ua = (request.headers.get("User-Agent") || "").trim();
+  if (ua.length < 12 || ua.length > 512 || BOT_OR_CLI_UA_RE.test(ua)) {
+    return { ok: false, status: 403, reason: "Automated clients and crawlers are not permitted" };
+  }
+
+  if (requireClientHeader && request.headers.get("X-TekkSDR-Client") !== "wasm-1") {
+    return { ok: false, status: 403, reason: "Missing client attestation" };
+  }
+
+  const secSite = (request.headers.get("Sec-Fetch-Site") || "").toLowerCase();
+  if (secSite && secSite !== "same-origin") {
+    return { ok: false, status: 403, reason: "Cross-origin requests are forbidden" };
+  }
+
+  const secMode = (request.headers.get("Sec-Fetch-Mode") || "").toLowerCase();
+  if (secMode && secMode !== "cors" && secMode !== "same-origin") {
+    return { ok: false, status: 403, reason: "Direct navigation to API endpoints is forbidden" };
+  }
+
+  const secDest = (request.headers.get("Sec-Fetch-Dest") || "").toLowerCase();
+  if (secDest && secDest !== "empty") {
+    return { ok: false, status: 403, reason: "Invalid fetch destination" };
+  }
+
+  const originHdr = (request.headers.get("Origin") || "").trim();
+  if (originHdr && originHdr !== url.origin) {
+    return { ok: false, status: 403, reason: "Origin mismatch" };
+  }
+
+  const refererHdr = (request.headers.get("Referer") || "").trim();
+  const hasValidReferer =
+    refererHdr === url.origin || refererHdr.startsWith(`${url.origin}/`);
+  if (refererHdr && !hasValidReferer) {
+    return { ok: false, status: 403, reason: "Referer mismatch" };
+  }
+
+  if (secSite !== "same-origin" && !hasValidReferer) {
+    return { ok: false, status: 403, reason: "Same-origin browser context required" };
+  }
+
+  return { ok: true, status: 200, reason: "" };
+}
 
 // Complete ISO-3166-1 alpha-2 -> exact ITU code used by FMLIST / maps.fmdx.org (all 181 supported codes)
 const ISO2_TO_ITU = {
@@ -168,7 +283,14 @@ async function cachedTextFetch(url, ttlSec, headers, ctx, timeoutMs = 6500) {
       signal: ctrl.signal,
     });
     if (!resp.ok) return null;
+    const declaredLen = parseInt(resp.headers.get("Content-Length") || "0", 10);
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_UPSTREAM_BYTES) {
+      return null;
+    }
     const text = await resp.text();
+    if (text.length > MAX_UPSTREAM_BYTES) {
+      return null;
+    }
     const toStore = new Response(text, {
       headers: {
         "Content-Type": resp.headers.get("Content-Type") || "text/plain; charset=utf-8",
@@ -372,7 +494,6 @@ async function fetchFmdxStations(lat, lon, countryCode, regionCode, ctx) {
   };
 
   let candidates = collectWithin(78.0, 52.0, 30.0);
-  // In sparser rural regions, widen reception radius for medium/high-power regional transmitters
   if (candidates.length < 5) {
     candidates = collectWithin(135.0, 95.0, 55.0);
   }
@@ -698,122 +819,222 @@ function regulatorStandardBadge(countryCode, continentCode) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-
-    if (url.pathname === "/api/client-log" || url.pathname === "/demo/api/client-log") {
-      return new Response(null, { status: 204 });
-    }
-
-    if (url.pathname === "/api/rf-context" || url.pathname === "/demo/api/rf-context") {
-      const cf = request.cf || {};
-      const qLat = parseFloat(url.searchParams.get("lat") || "");
-      const qLon = parseFloat(url.searchParams.get("lon") || "");
-      const cfLat = parseFloat(cf.latitude || "");
-      const cfLon = parseFloat(cf.longitude || "");
-      const hasQueryCoords = Number.isFinite(qLat) && Number.isFinite(qLon);
-      const hasCfCoords = Number.isFinite(cfLat) && Number.isFinite(cfLon);
-
-      const lat = hasQueryCoords ? qLat : hasCfCoords ? cfLat : 0.0;
-      const lon = hasQueryCoords ? qLon : hasCfCoords ? cfLon : 0.0;
-
-      const airportsIndex = await loadAirportsIndex(request, env);
-
-      // Determine whether explicit query coordinates override Cloudflare IP geolocation (>60 km away)
-      const queryOverridesCf =
-        hasQueryCoords && (!hasCfCoords || haversineKm(qLat, qLon, cfLat, cfLon) > 60.0);
-      const revGeo =
-        (queryOverridesCf || !cf.country) && (hasQueryCoords || hasCfCoords)
-          ? reverseResolveGeoFromIndex(airportsIndex, lat, lon)
-          : null;
-
-      const qCc = String(url.searchParams.get("cc") || "").trim().toUpperCase();
-      const qCity = String(url.searchParams.get("city") || "").trim();
-
-      const countryCode = (
-        qCc ||
-        (queryOverridesCf && revGeo ? revGeo.countryCode : "") ||
-        String(cf.country || "").trim().toUpperCase() ||
-        (revGeo ? revGeo.countryCode : "")
-      ).toUpperCase();
-
-      const continentCode = (
-        (queryOverridesCf && revGeo ? revGeo.continentCode : "") ||
-        String(cf.continent || "").trim().toUpperCase() ||
-        (revGeo ? revGeo.continentCode : "")
-      ).toUpperCase();
-
-      const city =
-        qCity ||
-        (queryOverridesCf ? (revGeo ? revGeo.city : "") : String(cf.city || "").trim() || (revGeo ? revGeo.city : ""));
-
-      const region =
-        queryOverridesCf && revGeo
-          ? revGeo.region
-          : String(cf.regionCode || cf.region || (revGeo ? revGeo.region : "")).trim();
-
-      const nearbyAirports = lookupNearbyAirportsFromIndex(airportsIndex, lat, lon);
-      const [fmBundle, repBundle] = await Promise.all([
-        fetchVerifiedFmStations(lat, lon, countryCode, city, region, ctx),
-        fetchVerifiedRepeaters(lat, lon, countryCode, env, ctx),
-      ]);
-
-      const sources = [];
-      if (fmBundle.sourceTag) sources.push(fmBundle.sourceTag);
-      if (repBundle.repeaterbookActive) sources.push("RepeaterBook");
-      if (repBundle.repeaters.some((r) => r.source === "SZR hamradio.sk")) {
-        sources.push("SZR hamradio.sk");
-      } else if (repBundle.repeaters.some((r) => r.source === "HearHam")) {
-        sources.push("HearHam");
-      }
-      if (nearbyAirports.length > 0) sources.push("OurAirports");
-      sources.push(regulatorStandardBadge(countryCode, continentCode));
-
-      const payload = {
-        city,
-        region,
-        countryCode,
-        continentCode,
-        latitude: lat,
-        longitude: lon,
-        fmStations: fmBundle.stations,
-        nearbyRepeaters: repBundle.repeaters,
-        nearbyAirports,
-        verifiedSources: sources,
-        repeaterbookConfigured: Boolean(env && env.REPEATERBOOK_API_TOKEN),
-      };
-
-      return new Response(JSON.stringify(payload), {
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "private, max-age=300",
-          "Access-Control-Allow-Origin": "*",
-        },
-      });
-    }
-
-    if (url.pathname === "/api/repeaters" || url.pathname === "/demo/api/repeaters") {
-      const cf = request.cf || {};
-      const lat = parseFloat(url.searchParams.get("lat") || cf.latitude || "");
-      const lon = parseFloat(url.searchParams.get("lon") || cf.longitude || "");
-      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-        return new Response("[]", {
-          headers: { "Content-Type": "application/json; charset=utf-8" },
+    try {
+      // Shield internal airport VHF dataset from direct public scraping/hotlinking
+      if (url.pathname === "/assets/ourairports-vhf.tsv") {
+        return new Response("Not Found", {
+          status: 404,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            ...API_SECURITY_HEADERS,
+          },
         });
       }
-      const airportsIndex = await loadAirportsIndex(request, env);
-      const rev = reverseResolveGeoFromIndex(airportsIndex, lat, lon);
-      const cc = String(
-        url.searchParams.get("cc") || (rev ? rev.countryCode : "") || cf.country || ""
-      ).toUpperCase();
-      const repBundle = await fetchVerifiedRepeaters(lat, lon, cc, env, ctx);
-      return new Response(JSON.stringify(repBundle.repeaters), {
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "public, max-age=900",
-          "Access-Control-Allow-Origin": "*",
-        },
-      });
-    }
 
-    return env.ASSETS.fetch(request);
+      if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/demo/api/")) {
+        if (url.pathname === "/api/client-log" || url.pathname === "/demo/api/client-log") {
+          if (request.method !== "POST") {
+            return jsonError(405, "Method not allowed", { Allow: "POST" });
+          }
+          const guard = verifySameOriginClientRequest(request, url, false);
+          if (!guard.ok) {
+            return jsonError(guard.status, guard.reason);
+          }
+          return new Response(null, { status: 204, headers: API_SECURITY_HEADERS });
+        }
+
+        if (url.pathname !== "/api/rf-context" && url.pathname !== "/demo/api/rf-context") {
+          return jsonError(404, "Not found");
+        }
+
+        if (request.method !== "GET") {
+          return jsonError(405, "Method not allowed", { Allow: "GET" });
+        }
+
+        const guard = verifySameOriginClientRequest(request, url, true);
+        if (!guard.ok) {
+          return jsonError(guard.status, guard.reason);
+        }
+
+        if (!checkIpRateLimit(request)) {
+          return jsonError(429, "Rate limit exceeded", { "Retry-After": "60" });
+        }
+
+        if (url.search.length > 160) {
+          return jsonError(400, "Query string too long");
+        }
+        for (const key of url.searchParams.keys()) {
+          if (!ALLOWED_RF_QUERY_KEYS.has(key)) {
+            return jsonError(400, "Unsupported query parameter");
+          }
+        }
+
+        const rawLat = url.searchParams.get("lat");
+        const rawLon = url.searchParams.get("lon");
+        let hasValidQueryCoords = false;
+        let qLat = NaN;
+        let qLon = NaN;
+        if (rawLat !== null || rawLon !== null) {
+          if (rawLat === null || rawLon === null) {
+            return jsonError(400, "Both lat and lon are required when specifying coordinates");
+          }
+          qLat = parseFloat(rawLat);
+          qLon = parseFloat(rawLon);
+          if (
+            !Number.isFinite(qLat) ||
+            !Number.isFinite(qLon) ||
+            qLat < -90.0 ||
+            qLat > 90.0 ||
+            qLon < -180.0 ||
+            qLon > 180.0
+          ) {
+            return jsonError(400, "Coordinates out of range");
+          }
+          hasValidQueryCoords = true;
+        }
+
+        const rawCc = url.searchParams.get("cc");
+        if (rawCc !== null && rawCc !== "" && !/^[A-Za-z]{2}$/.test(rawCc)) {
+          return jsonError(400, "Invalid country code");
+        }
+
+        const cf = request.cf || {};
+        const cfLat = parseFloat(cf.latitude || "");
+        const cfLon = parseFloat(cf.longitude || "");
+        const hasCfCoords = Number.isFinite(cfLat) && Number.isFinite(cfLon);
+
+        // Regional geo-fence on production: allow precise browser GPS within 1,200 km of
+        // Cloudflare edge geolocation (covering nationwide carrier NAT & cross-border travel),
+        // while neutralizing automated global coordinate enumeration across unrelated continents.
+        const allowQueryCoords =
+          hasValidQueryCoords &&
+          (isLocalDevHost(url.hostname) ||
+            !hasCfCoords ||
+            haversineKm(qLat, qLon, cfLat, cfLon) <= 1200.0);
+
+        const rawTargetLat = allowQueryCoords ? qLat : hasCfCoords ? cfLat : 0.0;
+        const rawTargetLon = allowQueryCoords ? qLon : hasCfCoords ? cfLon : 0.0;
+        // Quantize to 0.05 deg (~5.5 km grid) to protect exact GPS privacy & collapse cache-busting
+        const lat = Math.round(rawTargetLat * 20) / 20;
+        const lon = Math.round(rawTargetLon * 20) / 20;
+
+        const airportsIndex = await loadAirportsIndex(request, env);
+
+        const queryOverridesCf =
+          allowQueryCoords && (!hasCfCoords || haversineKm(lat, lon, cfLat, cfLon) > 60.0);
+        const revGeo =
+          (queryOverridesCf || !cf.country) && (allowQueryCoords || hasCfCoords)
+            ? reverseResolveGeoFromIndex(airportsIndex, lat, lon)
+            : null;
+
+        const devCc =
+          isLocalDevHost(url.hostname) && rawCc ? rawCc.trim().toUpperCase() : "";
+
+        const countryCode = (
+          devCc ||
+          (queryOverridesCf && revGeo ? revGeo.countryCode : "") ||
+          String(cf.country || "").trim().toUpperCase() ||
+          (revGeo ? revGeo.countryCode : "")
+        ).toUpperCase();
+
+        const continentCode = (
+          (queryOverridesCf && revGeo ? revGeo.continentCode : "") ||
+          String(cf.continent || "").trim().toUpperCase() ||
+          (revGeo ? revGeo.continentCode : "")
+        ).toUpperCase();
+
+        // Never reflect arbitrary user-supplied `city` strings in production JSON responses
+        const city = queryOverridesCf
+          ? revGeo
+            ? revGeo.city
+            : ""
+          : String(cf.city || "").trim() || (revGeo ? revGeo.city : "");
+
+        const region =
+          queryOverridesCf && revGeo
+            ? revGeo.region
+            : String(cf.regionCode || cf.region || (revGeo ? revGeo.region : "")).trim();
+
+        const gridCacheKey = new Request(
+          `https://rf-grid-cache.sdr.om7tek.internal/v2/${encodeURIComponent(countryCode || "XX")}/${lat.toFixed(2)}/${lon.toFixed(2)}/${encodeURIComponent(city || "_")}`,
+          { method: "GET" }
+        );
+        const cachedPayloadResp = await caches.default.match(gridCacheKey);
+        if (cachedPayloadResp) {
+          const cachedBody = await cachedPayloadResp.text();
+          return new Response(cachedBody, {
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "private, max-age=300",
+              ...API_SECURITY_HEADERS,
+            },
+          });
+        }
+
+        const nearbyAirports = lookupNearbyAirportsFromIndex(airportsIndex, lat, lon);
+        const [fmBundle, repBundle] = await Promise.all([
+          fetchVerifiedFmStations(lat, lon, countryCode, city, region, ctx),
+          fetchVerifiedRepeaters(lat, lon, countryCode, env, ctx),
+        ]);
+
+        const sources = [];
+        if (fmBundle.sourceTag) sources.push(fmBundle.sourceTag);
+        if (repBundle.repeaterbookActive) sources.push("RepeaterBook");
+        if (repBundle.repeaters.some((r) => r.source === "SZR hamradio.sk")) {
+          sources.push("SZR hamradio.sk");
+        } else if (repBundle.repeaters.some((r) => r.source === "HearHam")) {
+          sources.push("HearHam");
+        }
+        if (nearbyAirports.length > 0) sources.push("OurAirports");
+        sources.push(regulatorStandardBadge(countryCode, continentCode));
+
+        const payloadJson = JSON.stringify({
+          city,
+          region,
+          countryCode,
+          continentCode,
+          latitude: lat,
+          longitude: lon,
+          fmStations: fmBundle.stations,
+          nearbyRepeaters: repBundle.repeaters,
+          nearbyAirports,
+          verifiedSources: sources,
+        });
+
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(
+            caches.default.put(
+              gridCacheKey,
+              new Response(payloadJson, {
+                headers: {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "public, max-age=900",
+                },
+              })
+            )
+          );
+        }
+
+        return new Response(payloadJson, {
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "private, max-age=300",
+            ...API_SECURITY_HEADERS,
+          },
+        });
+      }
+
+      return env.ASSETS.fetch(request);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(
+        JSON.stringify({
+          message: "tekksdr_worker_unhandled_error",
+          path: url.pathname,
+          error: msg,
+        })
+      );
+      return jsonError(500, "Internal server error");
+    }
   },
 };

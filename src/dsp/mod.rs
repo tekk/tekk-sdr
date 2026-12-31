@@ -1,4 +1,5 @@
 pub mod agc;
+pub mod deinvert;
 pub mod demod;
 pub mod digital_voice;
 pub mod fft;

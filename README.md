@@ -3,7 +3,7 @@
 [![Live Demo](https://img.shields.io/badge/Live_Demo-sdr.om7tek.com%2Fdemo-F5BE41?style=flat-square&logo=webassembly&logoColor=140E02)](https://sdr.om7tek.com/demo/)
 [![Website](https://img.shields.io/badge/Website-sdr.om7tek.com-66C7E0?style=flat-square)](https://sdr.om7tek.com)
 [![Release](https://img.shields.io/github/v/tag/tekk/tekk-sdr?label=release&style=flat-square&color=2eb056)](https://github.com/tekk/tekk-sdr/tags)
-[![Rust + WASM](https://img.shields.io/badge/Rust-wasm32--unknown--unknown-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Rust + WASM](https://img.shields.io/badge/Rust-wasm-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![WebUSB | WebHID | WebSocket](https://img.shields.io/badge/Transport-WebUSB_%7C_WebHID_%7C_WebSocket-3B82F6?style=flat-square)](https://sdr.om7tek.com/#hardware)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-F5BE41?style=flat-square)](LICENSE)
 [![Sponsor @tekk](https://img.shields.io/badge/Sponsor-%40tekk-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/tekk)
@@ -24,7 +24,7 @@
 - **Pure-Rust `HF Digital` Suite (24 Modes — WSJT-X, PSK, FreeDV RADE v1/v2 & VARA):** Browser-native demodulation across **all 13 WSJT-X modes** (`FT8`, `FT4`, `WSPR`, `JT65`, `JT9`, `JT4`, `Q65`, `MSK144`, `FST4`, `FST4W`, `SuperFox`, `Echo`, `FreqCal`), **7 PSK conversational modes** (`BPSK31/63/125/250` & `QPSK31/63/125` with ITU-R M.2034 Varicode & Viterbi FEC), **FreeDV `RADE v1` & `RADE v2` HF digital voice** (with live `48 kHz` WebAudio speech synthesis & `EOO` callsign decode), and **`VARA HF` / `VARA FM`** OFDM link & speed-level (`SL1–SL15`) monitoring — complete with one-click IARU band presets, detachable colored WSJT-X `Band Activity` terminal, and `ALL.TXT` / `.jsonl` export.
 - **Pure-Rust Digital Voice (`DV`) Decoders & Speech Vocoders:** Real-time browser-native demodulation and live voice synthesis for **DMR** (Tier I/II 2-slot TDMA), **C4FM / YSF** (Yaesu System Fusion `DN` & `VW`), **D-STAR** (JARL `4800 bps` GMSK), **APCO P25 Phase 1**, **NXDN48 / NXDN96 & dPMR446**, and **M17** (`Codec2 3200`) — complete with parallel `Auto` protocol detection, clean-room `AMBE+2` / `AMBE` / `IMBE` / `Codec2` vocoders, digital sync squelch, Yaesu-style `AMS` analog FM fallback, automatic encrypted-stream muting, and live QSO callsign / Talkgroup history.
 - **Pure-Rust `rtl_433` Sub-GHz `ISM decode` Module:** Independent 250 kS/s OOK/2-FSK baseband decoder supporting 18 weather, thermo-hygrometer, TPMS, and remote sensor protocols with a detachable colored terminal (`KV` & `JSON`), `-A` pulse analyzer, and `.jsonl` export.
-- **Analog DSP, WFM Stereo RDS & AudioWorklet:** `WFM` (19 kHz stereo pilot PLL, 57 kHz IEC 62106 BPSK RDS decoder with EBU G0 / UTF-8 / Central European charset auto-detection, & 50/75 µs de-emphasis), `NFM`, `AM`, `USB`, `LSB`, `CW`, `DV`, and `RAW` IQ, squelch, AGC, and client-side `Int16` / `Float32` WAV audio & baseband recording.
+- **Analog DSP, Voice De-Inversion (Descrambler), WFM Stereo RDS & AudioWorklet:** `WFM` (19 kHz stereo pilot PLL, 57 kHz IEC 62106 BPSK RDS decoder with EBU G0 / UTF-8 / Central European charset auto-detection, & 50/75 µs de-emphasis), `NFM`, `AM`, `USB`, `LSB`, `CW`, `DV`, and `RAW` IQ, **pure-Rust analog Voice De-Inversion & Split-Band Descrambler** (8 Selectone ST-20B presets `2632–3729 Hz` + PMR/Marine/Land presets, `800–5000 Hz` custom carrier, dual-branch Split-Band `-s`, `Q0–Q3` Kaiser FIR filters, & `280 Hz` CTCSS subtone cut), squelch, AGC, and client-side `Int16` / `Float32` WAV audio & baseband recording.
 - **Location-Aware Frequency Manager:** Queries verified edge RF directories (`FMLIST / FM-DX`, `RepeaterBook`, `SZR hamradio.sk`, `HearHam`, OpenStreetMap + `OurAirports`, and `ITU/CEPT`) to populate local FM/DAB+ transmitters, nearby ICAO airport ATC channels, local 2m/70cm repeaters, satellites, radiosondes, and ISM bands.
 
 ## Digital Voice (`DV`) Modes & Speech Vocoders
@@ -42,6 +42,19 @@ Select **`DV`** in the **Radio** panel (or click any local `DMR` / `C4FM` / `D-S
 | **APCO P25** *(Phase 1)* | `4 800 sym/s` C4FM | `IMBE` (`7200x4400`) | `NAC` (`12-bit`), `DUID` (`HDU`, `LDU1`, `LDU2`, `TDU`, `TSBK`) |
 | **NXDN / dPMR** | `2 400 / 4 800 sym/s` 4-FSK (`6.25 / 12.5 kHz`) | `AMBE+2` (`3600x2450`) | `NXDN48`, `NXDN96` & `dPMR446` sync, `LICH` & `RAN (0–63)` |
 | **M17** *(Open Ham DV)* | `4 800 sym/s` 4-FSK | `Codec2` (`3200 / 1600`) | `LSF` + `Stream` Viterbi, Base-40 `SRC` / `DST` callsigns & `CAN (0–15)` |
+
+## Voice De-Inversion & Split-Band Descrambler
+
+Enable **`Voice De-Invert`** directly inside the **Radio** panel whenever `NFM`, `AM`, `USB`, or `LSB` is active to descramble analog frequency-inverted and split-band voice transmissions in real time — implemented from scratch in pure Rust (`src/dsp/deinvert.rs`, inspired by `windytan/deinvert`) and compiled to WebAssembly with zero external audio piping.
+
+- **12 Verified Carrier Presets + Fine Manual Tuning (`800–5000 Hz`):** Instant one-click selection across all 8 **Selectone ST-20B** crystal/PLL inversion channels (`P1 2632 Hz` through `P8 3729 Hz`), common Land Mobile / PMR446 / Marine carriers (`3100 Hz`, `3300 Hz`, `3400 Hz`, `4096 Hz`), plus a continuous `1 Hz`-step carrier slider.
+- **Dual-Branch Split-Band Mode (`Split -s`) & `Q0–Q3` Kaiser FIR Filters:** Toggle **`Split-Band (-s)`** to descramble two-band split-inversion systems around an adjustable split point, choose filter steepness from low-latency `Q0` (`15`-tap) up to steep `Q3` (`141`-tap `65 dB` folded Kaiser-windowed sinc FIR), strip sub-audible CTCSS/DCS tones via the **`280 Hz` 4th-order Butterworth High-Pass**, verify audio offline with **`Test`**, and capture descrambled speech directly in the WAV **Recorder**.
+
+| Mode / Stage | Parameters & Presets | Pure-Rust DSP Architecture |
+| --- | --- | --- |
+| **Simple Voice Inversion** | `Selectone ST-20B P1–P8` (`2632`, `2718`, `2868`, `3023`, `3196`, `3339`, `3495`, `3729 Hz`), `3100 / 3300 / 3400 / 4096 Hz`, or `800–5000 Hz` custom | Quadrature NCO ring modulation + sharp low-pass Kaiser-windowed sinc image rejection |
+| **Split-Band Inversion (`-s`)** | Adjustable split point (`500–2800 Hz`) + upper inversion carrier (`800–5000 Hz`) | Dual parallel lower/upper sub-band NCO mixers + folded symmetric FIR band-limiting |
+| **Filter Quality & CTCSS Cut** | `Q0` (`15` taps) · `Q1` (`43` taps) · `Q2` (`77` taps) · `Q3` (`141` taps, `65 dB`) + optional `280 Hz` HPF | `f64` moving-average DC blocker, 4th-order Butterworth CTCSS/DCS subtone high-pass & synthetic `Test` burst |
 
 ## HF Digital Modes (`WSJT-X`, `PSK`, `FreeDV RADE v1/v2` & `VARA`)
 
@@ -98,7 +111,7 @@ Open the **`SSTV`** module in the left sidebar (or detach its resizable floating
 | **FUNcube / USB Audio IQ** | `WebHID + Audio` | Beta | WebHID VFO/gain for FUNcube Pro/Pro+ & 48/96/192 kS/s stereo IQ for SoftRock, QDX/QMX, Peaberry |
 | **WebSocket IQ Stream** | `WebSocket` | Beta | Direct browser `ws://` (Chrome Local Network Access) & `wss://` (`cs16` / `cu8` / `cs8` / `cf32`) |
 
-## Building & Running Locally
+## Building, Running Locally & Strict Self-Hosting
 
 ```bash
 # Run unit tests
@@ -111,6 +124,9 @@ cargo test
 # Assemble full Cloudflare Pages bundle (product site at / + live app at /demo) into ./dist
 ./build_pages.sh
 ```
+
+- **Zero-Phone-Home Self-Hosting:** Self-hosted deployments (`./web` or `./dist` on your own domain, LAN, or air-gapped workstation) **never** phone home to `sdr.om7tek.com`. TekkSDR queries strictly same-origin `./api/rf-context` and falls back automatically to built-in offline `ITU Region 1/2/3` band plans when hosted as pure static files (with optional opt-in override via `window.__TEKKSDR_RF_CONTEXT_URL` before boot).
+- **Hardened Edge Worker (`site/_worker.js`):** When deployed on Cloudflare Pages, `/api/rf-context` enforces a strict `Host` allowlist, same-origin Fetch Metadata (`Sec-Fetch-Site` / `Origin` / `X-TekkSDR-Client`), zero third-party CORS, crawler/CLI blocking, regional `request.cf` geo-fencing, and per-IP sliding-window rate limiting.
 
 ## Contributing (Humans & AI Coding Agents)
 

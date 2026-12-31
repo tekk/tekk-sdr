@@ -1955,22 +1955,45 @@ export async function js_fetch_local_rf_context(preferPrecise = false) {
     }
     const qs = params.toString() ? `?${params.toString()}` : '';
 
-    const endpoints = [`./api/rf-context${qs}`];
-    try {
-        const host = typeof location !== 'undefined' ? (location.hostname || '') : '';
-        if (host !== 'sdr.om7tek.com') {
-            endpoints.push(`https://sdr.om7tek.com/api/rf-context${qs}`);
-        }
-    } catch (_) {}
+    // Strict self-hosting isolation: only query same-origin `./api/rf-context` by default
+    // (or an explicit opt-in URL if a self-hoster sets `globalThis.__TEKKSDR_RF_CONTEXT_URL`).
+    // Never automatically phone home to `sdr.om7tek.com` from third-party/self-hosted origins.
+    const optInBase =
+        typeof globalThis.__TEKKSDR_RF_CONTEXT_URL === 'string'
+            ? globalThis.__TEKKSDR_RF_CONTEXT_URL.trim()
+            : '';
+    const endpoints = [optInBase ? `${optInBase}${qs}` : `./api/rf-context${qs}`];
 
     for (const ep of endpoints) {
         try {
-            const r = await fetchWithTimeout(ep, { headers: { 'Accept': 'application/json' }, cache: 'no-store' }, 9500);
+            const r = await fetchWithTimeout(
+                ep,
+                {
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-TekkSDR-Client': 'wasm-1',
+                    },
+                    cache: 'no-store',
+                },
+                9500
+            );
             if (r.ok) {
                 const payload = await r.json();
-                if (payload && typeof payload.latitude === 'number' && payload.countryCode) {
-                    tekksdrLog('INF', 'GeoRF', `Loaded verified RF presets for ${payload.city || payload.countryCode} (${(payload.fmStations || []).length} FM, ${(payload.nearbyRepeaters || []).length} repeaters, ${(payload.nearbyAirports || []).length} airports)`);
-                    return JSON.stringify(payload);
+                if (payload && typeof payload.latitude === 'number' && Number.isFinite(payload.latitude) && payload.countryCode) {
+                    const normalized = {
+                        city: typeof payload.city === 'string' ? payload.city : '',
+                        region: typeof payload.region === 'string' ? payload.region : '',
+                        countryCode: String(payload.countryCode || ''),
+                        continentCode: typeof payload.continentCode === 'string' ? payload.continentCode : '',
+                        latitude: payload.latitude,
+                        longitude: Number.isFinite(payload.longitude) ? payload.longitude : 0,
+                        fmStations: Array.isArray(payload.fmStations) ? payload.fmStations : [],
+                        nearbyRepeaters: Array.isArray(payload.nearbyRepeaters) ? payload.nearbyRepeaters : [],
+                        nearbyAirports: Array.isArray(payload.nearbyAirports) ? payload.nearbyAirports : [],
+                        verifiedSources: Array.isArray(payload.verifiedSources) ? payload.verifiedSources : [],
+                    };
+                    tekksdrLog('INF', 'GeoRF', `Loaded verified RF presets for ${normalized.city || normalized.countryCode} (${normalized.fmStations.length} FM, ${normalized.nearbyRepeaters.length} repeaters, ${normalized.nearbyAirports.length} airports)`);
+                    return JSON.stringify(normalized);
                 }
             }
         } catch (e) {

@@ -55,6 +55,8 @@ pub struct TelemetrySnapshot {
     pub dv_source: String,
     pub dv_target: String,
     pub dv_voice_frames: u64,
+    pub deinvert_enabled: bool,
+    pub deinvert_badge: String,
     pub fft_min_bin_db: f32,
     pub fft_max_bin_db: f32,
     pub detected_location: String,
@@ -103,6 +105,13 @@ pub enum ExternalControlCmd {
     InjectIsmSelfTest,
     SelectDemodMode(crate::dsp::demod::DemodMode),
     InjectDvSelfTest(crate::dsp::digital_voice::DvProtocolFilter),
+    SetVoiceDeinvert {
+        enabled: bool,
+        carrier_hz: f32,
+        split_band: bool,
+        split_hz: f32,
+    },
+    InjectDeinvertSelfTest,
     SetDebugLogDetached(bool),
 }
 
@@ -522,6 +531,36 @@ impl TekkSdrApp {
         self.audio.flush_to_browser();
     }
 
+    fn run_deinvert_self_test_with_audio(&mut self) {
+        self.audio.ensure_started();
+        let pcm_48k = self
+            .dsp
+            .demod
+            .deinverter
+            .run_self_test_burst(&self.demod_cfg.deinvert);
+        if pcm_48k.is_empty() {
+            return;
+        }
+        self.recorder
+            .push_audio_stereo(&pcm_48k, &pcm_48k, false);
+        let gain = if self.audio.settings.muted {
+            0.0
+        } else {
+            self.audio.settings.volume.clamp(0.0, 1.5)
+        };
+        let audio_sr = self.audio.sample_rate().clamp(8_000.0, 192_000.0);
+        let ratio = (48_000.0 / audio_sr) as f64;
+        let q = self.audio.queue_mut();
+        let mut pos = 0.0f64;
+        while (pos as usize) < pcm_48k.len() {
+            let s = pcm_48k[pos as usize] * gain;
+            q.push_back(s);
+            q.push_back(s);
+            pos += ratio;
+        }
+        self.audio.flush_to_browser();
+    }
+
     fn run_hf_digi_self_test_with_audio(&mut self) {
         let ts = js_bridge::js_iso_local_time();
         let pcm_48k = self.dsp.hf_digi.run_self_test(self.vfo_freq_hz, &ts);
@@ -879,6 +918,39 @@ impl TekkSdrApp {
                     self.demod_cfg.dv_protocol = proto;
                     self.run_dv_self_test_with_audio();
                 }
+                ExternalControlCmd::SetVoiceDeinvert {
+                    enabled,
+                    carrier_hz,
+                    split_band,
+                    split_hz,
+                } => {
+                    if !self.demod_cfg.mode.supports_voice_deinvert() {
+                        self.demod_cfg.mode = crate::dsp::demod::DemodMode::Nfm;
+                        self.demod_cfg.bandwidth_hz = self.demod_cfg.mode.default_bandwidth_hz();
+                        self.demod_cfg.snap_interval_hz = self.demod_cfg.mode.default_snap_hz();
+                    }
+                    self.demod_cfg.deinvert.enabled = enabled;
+                    if carrier_hz > 0.0 {
+                        self.demod_cfg.deinvert.carrier_hz = carrier_hz;
+                    }
+                    self.demod_cfg.deinvert.split_band = split_band;
+                    if split_hz > 0.0 {
+                        self.demod_cfg.deinvert.split_hz = split_hz;
+                    }
+                    self.demod_cfg.deinvert.sanitize();
+                    self.demod_cfg.deinvert.preset =
+                        crate::dsp::deinvert::DeinvertPreset::from_carrier_hz(
+                            self.demod_cfg.deinvert.carrier_hz,
+                        );
+                    self.dsp.demod.deinverter.reset();
+                }
+                ExternalControlCmd::InjectDeinvertSelfTest => {
+                    if !self.demod_cfg.mode.supports_voice_deinvert() {
+                        self.demod_cfg.mode = crate::dsp::demod::DemodMode::Nfm;
+                    }
+                    self.demod_cfg.deinvert.enabled = true;
+                    self.run_deinvert_self_test_with_audio();
+                }
                 ExternalControlCmd::SetDebugLogDetached(detached) => {
                     self.debug_log_cfg.detached = detached;
                 }
@@ -1014,6 +1086,9 @@ impl TekkSdrApp {
                 dv_source: self.dsp.demod.dv.snapshot.source_label.clone(),
                 dv_target: self.dsp.demod.dv.snapshot.target_label.clone(),
                 dv_voice_frames: self.dsp.demod.dv.snapshot.voice_frames_decoded,
+                deinvert_enabled: self.demod_cfg.mode.supports_voice_deinvert()
+                    && self.demod_cfg.deinvert.enabled,
+                deinvert_badge: self.demod_cfg.deinvert.badge_text(),
                 fft_min_bin_db: fft_min_bin,
                 fft_max_bin_db: fft_max_bin,
                 detected_location: self.freq_mgr.detected_location.clone(),
@@ -1118,6 +1193,7 @@ impl TekkSdrApp {
                     .hf_digi
                     .compact_top_pill()
                     .or_else(|| self.dsp.sstv.compact_top_pill())
+                    .or_else(|| self.demod_cfg.deinvert_top_pill())
             };
         let live_rds_ps = live_pill_owned.as_deref();
 
@@ -1365,6 +1441,9 @@ impl TekkSdrApp {
             if self.demod_cfg.mode != crate::dsp::demod::DemodMode::Dv {
                 self.dsp.demod.dv.reset_all();
             }
+            if !self.demod_cfg.mode.supports_voice_deinvert() {
+                self.dsp.demod.deinverter.reset();
+            }
         }
 
         if let Some(inner) = side_resp {
@@ -1380,6 +1459,9 @@ impl TekkSdrApp {
             }
             if act.test_dv_burst {
                 self.run_dv_self_test_with_audio();
+            }
+            if act.test_deinvert_burst {
+                self.run_deinvert_self_test_with_audio();
             }
             if act.source_gain_changed {
                 self.hardware.send_gain_update(&self.source_cfg);
@@ -1852,5 +1934,37 @@ mod tests {
             app.show_ui(ui);
         });
         out2.textures_delta.clear();
+    }
+
+    #[test]
+    fn voice_deinversion_ui_and_audio_pipeline_work_in_simple_and_split_band() {
+        let ctx = egui::Context::default();
+        let mut app = TekkSdrApp::new_with_storage(&ctx, None);
+        app.demod_cfg.mode = crate::dsp::demod::DemodMode::Nfm;
+        app.demod_cfg.bandwidth_hz = 12_500.0;
+        app.demod_cfg.deinvert.enabled = true;
+        app.demod_cfg.deinvert.carrier_hz = 2632.0;
+        app.demod_cfg.deinvert.split_band = true;
+        app.demod_cfg.deinvert.split_hz = 1200.0;
+
+        app.run_deinvert_self_test_with_audio();
+        assert_eq!(
+            app.demod_cfg.deinvert_top_pill().as_deref(),
+            Some("DEINV SPLIT 1200/2632 Hz")
+        );
+
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1366.0, 920.0),
+            )),
+            time: Some(0.7),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw_input, |ui| {
+            app.step_logic(ui.ctx());
+            app.show_ui(ui);
+        });
+        out.textures_delta.clear();
     }
 }

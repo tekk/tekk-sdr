@@ -5,6 +5,7 @@ use crate::audio::AudioOutputEngine;
 use crate::colormaps::ColorMap;
 use crate::debug_log::{self, DebugLogSettings};
 use crate::dsp::agc::AgcMode;
+use crate::dsp::deinvert::{DeinvertPreset, DeinvertQuality, VoiceDeinvertConfig};
 use crate::dsp::demod::{DeemphasisMode, DemodConfig, DemodMode};
 use crate::dsp::digital_voice::{DmrSlotFilter, DvProtocolFilter, DvStatusSnapshot};
 use crate::dsp::fft::{FftWindow, SpectrumEngine};
@@ -80,6 +81,7 @@ pub struct SidebarActions {
     pub reset_rds: bool,
     pub reset_dv: bool,
     pub test_dv_burst: bool,
+    pub test_deinvert_burst: bool,
     pub close_mobile_drawer: bool,
     pub apply_bookmark: Option<FrequencyBookmark>,
     pub refresh_geo_frequencies: bool,
@@ -470,6 +472,11 @@ pub fn show_sidebar(
                     }
                     DemodMode::Nfm => {
                         ui.checkbox(&mut demod_cfg.nfm_deemphasis, "FM Audio De-emphasis");
+                        render_voice_deinvert_controls(
+                            ui,
+                            &mut demod_cfg.deinvert,
+                            &mut actions.test_deinvert_burst,
+                        );
                     }
                     DemodMode::Am | DemodMode::Usb | DemodMode::Lsb => {
                         ui.horizontal(|ui| {
@@ -482,6 +489,11 @@ pub fn show_sidebar(
                                     }
                                 });
                         });
+                        render_voice_deinvert_controls(
+                            ui,
+                            &mut demod_cfg.deinvert,
+                            &mut actions.test_deinvert_burst,
+                        );
                     }
                     DemodMode::Cw => {
                         ui.horizontal(|ui| {
@@ -2380,6 +2392,125 @@ fn draw_stereo_vu_bar(ui: &mut Ui, label: &str, level: f32) {
             ui.painter().rect_filled(fill, CornerRadius::ZERO, col);
         }
     });
+}
+
+fn render_voice_deinvert_controls(
+    ui: &mut Ui,
+    deinvert: &mut VoiceDeinvertConfig,
+    test_burst: &mut bool,
+) {
+    deinvert.sanitize();
+
+    ui.checkbox(&mut deinvert.enabled, "Voice De-Inversion (Descrambler)")
+        .on_hover_text(
+            "Pure-Rust analog voice-inversion & split-band voice descrambler (Selectone ST-20B / PMR / Marine / Land-Mobile)",
+        );
+
+    if !deinvert.enabled {
+        return;
+    }
+
+    ui.add_space(2.0);
+    egui::Frame::new()
+        .fill(Color32::from_rgb(14, 18, 23))
+        .stroke(Stroke::new(1.0, theme::PLAY_GREEN))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("● DEINVERT")
+                        .small()
+                        .strong()
+                        .color(theme::PLAY_GREEN),
+                );
+                ui.label(
+                    RichText::new(deinvert.badge_text())
+                        .small()
+                        .monospace()
+                        .color(theme::ACCENT_CYAN),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("Test")
+                        .on_hover_text(
+                            "Synthesize a scrambled harmonic voice burst (+123 Hz CTCSS) and descramble it live through WebAudio",
+                        )
+                        .clicked()
+                    {
+                        *test_burst = true;
+                    }
+                });
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("Preset");
+                let prev_preset = deinvert.preset;
+                egui::ComboBox::from_id_salt("deinvert_preset_combo")
+                    .width((ui.available_width() - 4.0).max(110.0))
+                    .selected_text(deinvert.preset.short_label())
+                    .show_ui(ui, |ui| {
+                        for p in DeinvertPreset::ALL {
+                            ui.selectable_value(&mut deinvert.preset, p, p.label());
+                        }
+                    });
+                if deinvert.preset != prev_preset {
+                    if let Some(f) = deinvert.preset.carrier_hz() {
+                        deinvert.carrier_hz = f;
+                    }
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("Carrier");
+                let resp = ui.add(
+                    egui::Slider::new(&mut deinvert.carrier_hz, 800.0..=5000.0)
+                        .step_by(1.0)
+                        .suffix(" Hz"),
+                );
+                if resp.changed() {
+                    deinvert.preset = DeinvertPreset::from_carrier_hz(deinvert.carrier_hz);
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut deinvert.split_band, "Split-Band (-s)")
+                    .on_hover_text(
+                        "Dual-band split-point voice inversion: independently inverts [0..Split] and [Split..Carrier]",
+                    );
+                ui.checkbox(&mut deinvert.ctcss_highpass, "CTCSS Cut")
+                    .on_hover_text(
+                        "280 Hz 4th-order Butterworth high-pass before inversion so 67-254 Hz CTCSS tones do not invert into high-pitched whistles",
+                    );
+            });
+
+            if deinvert.split_band {
+                let max_split = (deinvert.carrier_hz - 150.0).max(400.0);
+                deinvert.split_hz = deinvert.split_hz.clamp(400.0, max_split);
+                ui.horizontal(|ui| {
+                    ui.label("Split");
+                    ui.add(
+                        egui::Slider::new(&mut deinvert.split_hz, 400.0..=max_split)
+                            .step_by(1.0)
+                            .suffix(" Hz"),
+                    );
+                });
+            }
+
+            ui.horizontal(|ui| {
+                ui.label("Filter");
+                for q in DeinvertQuality::ALL {
+                    if ui
+                        .selectable_label(deinvert.quality == q, q.short_label())
+                        .on_hover_text(q.hover_desc())
+                        .clicked()
+                    {
+                        deinvert.quality = q;
+                    }
+                }
+            });
+        });
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {

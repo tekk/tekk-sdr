@@ -4,17 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TekkSDR: browser-native SDR in Rust &amp; WebAssembly</title>
-<meta name="description" content="TekkSDR is a Software-Defined Radio console modelled after SDR++ that runs directly in your browser with Rust, WebAssembly, WebGL2, WebUSB, auto-detect SSTV image decoding with PNG export, 24 HF Digital modes (WSJT-X FT8/FT4/WSPR, PSK, FreeDV RADE v1/v2, VARA), Digital Voice (DMR, C4FM, D-STAR, P25, NXDN, M17), RDS, and pure-Rust rtl_433 ISM decoding.">
+<meta name="description" content="TekkSDR is a Software-Defined Radio console modelled after SDR++ that runs directly in your browser with Rust, WebAssembly, WebGL2, WebUSB, auto-detect SSTV image decoding with PNG export, 24 HF Digital modes (WSJT-X FT8/FT4/WSPR, PSK, FreeDV RADE v1/v2, VARA), Digital Voice (DMR, C4FM, D-STAR, P25, NXDN, M17), pure-Rust analog Voice De-Inversion &amp; Split-Band Descrambling, RDS, and rtl_433 ISM decoding.">
 <meta name="theme-color" content="#07080a">
 <link rel="canonical" href="https://sdr.om7tek.com/">
 <meta property="og:title" content="TekkSDR">
-<meta property="og:description" content="SDR++-style Software-Defined Radio in a browser tab. Written from scratch in Rust &amp; WebAssembly with direct WebUSB SDR drivers, auto-detect SSTV image decoding &amp; PNG saving, 24 HF Digital modes (WSJT-X, PSK, FreeDV RADE v1 &amp; v2, VARA), Digital Voice (DMR, C4FM, D-STAR, P25, NXDN, M17), WFM RDS, and pure-Rust rtl_433 ISM decoding.">
+<meta property="og:description" content="SDR++-style Software-Defined Radio in a browser tab. Written from scratch in Rust &amp; WebAssembly with direct WebUSB SDR drivers, auto-detect SSTV image decoding &amp; PNG saving, 24 HF Digital modes (WSJT-X, PSK, FreeDV RADE v1 &amp; v2, VARA), Digital Voice (DMR, C4FM, D-STAR, P25, NXDN, M17), Voice De-Inversion, WFM RDS, and pure-Rust rtl_433 ISM decoding.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://sdr.om7tek.com/">
 <meta property="og:site_name" content="TekkSDR">
 <meta property="og:image" content="https://sdr.om7tek.com/img/share.png">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"TekkSDR","softwareVersion":"0.5.1","description":"Browser-native Software-Defined Radio receiver written in Rust, WebAssembly, WebGL2, WebUSB, and WebAudio with 16-mode auto-detect SSTV image decoding & PNG export, 24 HF Digital modes (all 13 WSJT-X modes, PSK31-250/QPSK, FreeDV RADE v1 & v2 voice, VARA HF/FM), DMR/D-STAR/C4FM/P25/NXDN/M17 Digital Voice decoding, RDS, and pure-Rust rtl_433 ISM decoding.","url":"https://sdr.om7tek.com/","installUrl":"https://sdr.om7tek.com/demo/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web Browser (Chrome, Edge, Chromium, Brave)","isAccessibleForFree":true,"author":{"@type":"Person","name":"OM7TEK","url":"https://om7tek.com"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"TekkSDR","softwareVersion":"0.6.0","description":"Browser-native Software-Defined Radio receiver written in Rust, WebAssembly, WebGL2, WebUSB, and WebAudio with 16-mode auto-detect SSTV image decoding & PNG export, 24 HF Digital modes (all 13 WSJT-X modes, PSK31-250/QPSK, FreeDV RADE v1 & v2 voice, VARA HF/FM), DMR/D-STAR/C4FM/P25/NXDN/M17 Digital Voice decoding, pure-Rust analog Voice De-Inversion & Split-Band Descrambling, RDS, pure-Rust rtl_433 ISM decoding, and zero-phone-home self-hosting.","url":"https://sdr.om7tek.com/","installUrl":"https://sdr.om7tek.com/demo/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web Browser (Chrome, Edge, Chromium, Brave)","isAccessibleForFree":true,"author":{"@type":"Person","name":"OM7TEK","url":"https://om7tek.com"}}</script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -47,6 +47,7 @@
         <li><a href="#sstv">SSTV</a></li>
         <li><a href="#hf-digital">HF Digital</a></li>
         <li><a href="#dv">Digital Voice</a></li>
+        <li><a href="#deinvert">De-Invert</a></li>
         <li><a href="#ism">ISM Decode</a></li>
         <li><a href="#location">Frequencies</a></li>
         <li><a href="#hardware">Supported devices</a></li>
@@ -111,9 +112,9 @@
 
     <section class="chapter" data-ch="demod">
       <img class="ch-poster" src="/img/ch-wfm-banska-bystrica.webp?v=3" alt="" width="600" height="480" loading="lazy">
-      <p class="kicker">Analog, HF Digital &amp; Digital Voice</p>
-      <h2>FT8, WSJT-X, PSK, FreeDV RADE v2, VARA, RDS &amp; VHF/UHF DV</h2>
-      <p>Roll the wheel over any digit of the 10-digit VFO, drag the passband skirt on the FFT, and listen through a 48 kHz <code>AudioWorklet</code> sink. Decode all 13 <b>WSJT-X</b> modes (<code>FT8</code>, <code>FT4</code>, <code>WSPR</code>, <code>JT65</code>, <code>Q65</code>, <code>MSK144</code>, <code>FST4</code>, <code>SuperFox</code>&hellip;), <b>BPSK / QPSK</b> Varicode, <b>FreeDV RADE v1 &amp; v2</b> HF voice, <b>VARA HF / FM</b>, stereo WFM RDS, and VHF/UHF <b>DMR / C4FM / D-STAR / P25 / NXDN / M17</b> voice.</p>
+      <p class="kicker">Analog, Voice De-Inversion, HF Digital &amp; DV</p>
+      <h2>FT8, WSJT-X, PSK, FreeDV RADE v2, VARA, Voice De-Invert, RDS &amp; DV</h2>
+      <p>Roll the wheel over any digit of the 10-digit VFO, drag the passband skirt on the FFT, and listen through a 48 kHz <code>AudioWorklet</code> sink. Decode all 13 <b>WSJT-X</b> modes (<code>FT8</code>, <code>FT4</code>, <code>WSPR</code>, <code>JT65</code>, <code>Q65</code>, <code>MSK144</code>, <code>FST4</code>, <code>SuperFox</code>&hellip;), <b>BPSK / QPSK</b> Varicode, <b>FreeDV RADE v1 &amp; v2</b> HF voice, <b>VARA HF / FM</b>, pure-Rust analog <b>Voice De-Inversion &amp; Split-Band Descrambling</b> (Selectone ST-20B <code>P1&ndash;P8</code>), stereo WFM RDS, and VHF/UHF <b>DMR / C4FM / D-STAR / P25 / NXDN / M17</b> voice.</p>
     </section>
 
     <section class="chapter" data-ch="geo">
@@ -160,7 +161,7 @@
       <ul>
         <li><b>Interactive 10-digit VFO:</b> hover any digit and <kbd>Scroll</kbd> or <kbd>Left-Click</kbd> to step up, <kbd>Right-Click</kbd> to step down, or open the monochrome keypad popup for direct frequency entry (<code>101.5M</code>, <code>14.230M</code>, <code>7074k</code>).</li>
         <li><b>GPU spectrum &amp; waterfall:</b> 2048 to 16384-point Blackman-Harris / Hann / Hamming / Flat-Top FFT up to 120 fps, zoom up to 32x, DC spike removal, peak hold, and 5 colormaps (Classic SDR++, Turbo, Viridis, Inferno, Plasma).</li>
-        <li><b>SSTV, HF Digital, Analog &amp; Digital Voice (<code>DV</code>):</b> auto-detecting 16-mode <b>SSTV</b> live image decoder with lossless PNG export; 24-mode <b>HF Digital</b> decoder (WSJT-X, BPSK/QPSK, FreeDV RADE v1/v2 voice, VARA); WFM stereo with 57 kHz RDS, NFM, AM, USB, LSB, CW, plus VHF/UHF <b>DV</b> speech synthesis for DMR, C4FM, D-STAR, P25, NXDN/dPMR, and M17.</li>
+        <li><b>SSTV, HF Digital, Analog, Voice De-Inversion &amp; Digital Voice (<code>DV</code>):</b> auto-detecting 16-mode <b>SSTV</b> live image decoder with lossless PNG export; 24-mode <b>HF Digital</b> decoder (WSJT-X, BPSK/QPSK, FreeDV RADE v1/v2 voice, VARA); WFM stereo with 57 kHz RDS, NFM, AM, USB, LSB, CW, pure-Rust <b>Voice De-Inversion &amp; Split-Band Descrambler</b> (Selectone ST-20B <code>P1&ndash;P8</code> presets, <code>Q0&ndash;Q3</code> Kaiser FIRs &amp; CTCSS cut), plus VHF/UHF <b>DV</b> speech synthesis for DMR, C4FM, D-STAR, P25, NXDN/dPMR, and M17.</li>
         <li><b>WAV Recorder &amp; Debug Log:</b> record <code>Int16</code> / <code>Float32</code> audio or baseband IQ WAV files, and pop out the structured <b>Debug Log</b> console to trace WebUSB vendor control transfers and export one-click <code>.log</code> diagnostic reports.</li>
       </ul>
     </div>
@@ -358,6 +359,46 @@
     </div>
   </section>
 
+  <section class="section" id="deinvert">
+    <div class="prose">
+      <p class="kicker">Analog Voice De-Inversion &amp; Split-Band Descrambler</p>
+      <h2>Pure-Rust frequency-inversion &amp; split-band voice descrambling in real time</h2>
+      <p>Enable <b>Voice De-Invert</b> inside the <b>Radio</b> panel on <code>NFM</code>, <code>AM</code>, <code>USB</code>, or <code>LSB</code> to recover frequency-inverted analog speech directly inside the WebAssembly audio chain &mdash; cleanly implemented in pure Rust (inspired by <code>windytan/deinvert</code>) with all 8 <b>Selectone ST-20B</b> carrier presets, dual-branch <b>Split-Band (<code>-s</code>)</b> descrambling, <code>Q0&ndash;Q3</code> Kaiser-windowed sinc FIR filters, <code>280 Hz</code> CTCSS subtone suppression, offline <b>Test</b> verification, and direct WAV recording.</p>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Descrambler Mode / Stage</th>
+            <th>Carrier &amp; Split Range</th>
+            <th>Pure-Rust Filter Bank</th>
+            <th>Presets &amp; Signal Conditioning</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="em">Simple Voice Inversion</td>
+            <td><span class="badge ok">800 &ndash; 5 000 Hz</span></td>
+            <td>Quadrature NCO + Low-Pass FIR</td>
+            <td>All 8 <b>Selectone ST-20B</b> channels (<code>P1 2632 Hz</code>, <code>P2 2718</code>, <code>P3 2868</code>, <code>P4 3023</code>, <code>P5 3196</code>, <code>P6 3339</code>, <code>P7 3495</code>, <code>P8 3729 Hz</code>), <code>3100 / 3300 / 3400 / 4096 Hz</code> PMR &amp; marine presets, plus <code>1 Hz</code> fine carrier tuning</td>
+          </tr>
+          <tr>
+            <td class="em">Split-Band Inversion (<code>-s</code>)</td>
+            <td><span class="badge">Split 500 &ndash; 2 800 Hz</span></td>
+            <td>Dual Sub-Band Folded Sinc FIR</td>
+            <td>Independent lower &amp; upper sub-band frequency inversion around a live-tunable split point for two-band analog voice scramblers</td>
+          </tr>
+          <tr>
+            <td class="em">Kaiser Quality &amp; CTCSS Cut</td>
+            <td><span class="badge net">Q0 &ndash; Q3 + 280 Hz HPF</span></td>
+            <td>15 to 141-tap Kaiser (<code>65 dB</code>)</td>
+            <td>Selectable <code>Q0</code>&ndash;<code>Q3</code> filter steepness, <code>f64</code> DC blocker, 4th-order Butterworth <code>280 Hz</code> CTCSS/DCS subtone cut (prevents inverted high-pitched whistle), live WebAudio <b>Test</b> burst &amp; WAV capture</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
   <section class="feature flip" id="ism">
     <div class="prose">
       <p class="kicker">ISM Decode &amp; Diagnostics</p>
@@ -537,6 +578,7 @@ EOF
 sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
       <div class="callout">
         <p><b>Local Network WebSocket IQ:</b> When connecting to a <code>ws://</code> IQ stream on your LAN from HTTPS, Chrome prompts for <b>Local Network Access</b> permission and streams binary IQ directly to the browser tab.</p>
+        <p><b>Zero-Phone-Home Self-Hosting:</b> Hosting TekkSDR on your own domain, LAN, or air-gapped machine never contacts <code>sdr.om7tek.com</code> &mdash; it queries strictly same-origin <code>./api/rf-context</code> and falls back cleanly to built-in offline ITU Region 1/2/3 band plans when served as pure static files.</p>
       </div>
     </div>
   </section>
@@ -575,7 +617,7 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
       </a>
       <p>Browser-native Software-Defined Radio written in Rust &amp; WebAssembly by <a href="https://om7tek.com">OM7TEK</a>. UI &amp; workflow inspired by SDR++; landing page layout adapted from the Ferrite design system.</p>
       <div class="fine">
-        <p>Copyright 2026 Peter Javorsk&yacute; (OM7TEK) &middot; TekkSDR v0.5.1 &middot; PolyForm Noncommercial 1.0.0 (commercial license via <a href="mailto:tekk.sk@gmail.com">OM7TEK</a>)</p>
+        <p>Copyright 2026 Peter Javorsk&yacute; (OM7TEK) &middot; TekkSDR v0.6.0 &middot; PolyForm Noncommercial 1.0.0 (commercial license via <a href="mailto:tekk.sk@gmail.com">OM7TEK</a>)</p>
       </div>
     </div>
     <ul class="foot-links">
@@ -583,6 +625,7 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
       <li><a href="#sstv">SSTV Decoder</a>: auto-detect 16-mode SSTV viewer &amp; lossless PNG export</li>
       <li><a href="#hf-digital">HF Digital</a>: WSJT-X (FT8/FT4/WSPR&hellip;), PSK, FreeDV RADE v1/v2 &amp; VARA</li>
       <li><a href="#dv">Digital Voice</a>: live DMR, C4FM, D-STAR, P25, NXDN &amp; M17 decoding</li>
+      <li><a href="#deinvert">Voice De-Invert</a>: pure-Rust analog frequency &amp; split-band descrambler</li>
       <li><a href="#hardware">Supported devices</a>: WebUSB, WebHID &amp; network SDR matrix</li>
       <li><a href="#ism">ISM Decode</a>: pure-Rust <code>rtl_433</code> OOK/FSK decoder</li>
       <li><a href="#location">Frequency Manager</a>: verified local RF presets</li>

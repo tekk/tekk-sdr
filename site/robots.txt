@@ -1,0 +1,40 @@
+User-agent: GPTBot
+Disallow: /api/
+Disallow: /demo/api/
+Disallow: /demo/pkg/
+Disallow: /demo/fw/
+Disallow: /assets/ourairports-vhf.tsv
+
+User-agent: CCBot
+Disallow: /api/
+Disallow: /demo/api/
+Disallow: /demo/pkg/
+Disallow: /demo/fw/
+Disallow: /assets/ourairports-vhf.tsv
+
+User-agent: ClaudeBot
+Disallow: /api/
+Disallow: /demo/api/
+Disallow: /demo/pkg/
+Disallow: /demo/fw/
+Disallow: /assets/ourairports-vhf.tsv
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: AhrefsBot
+Disallow: /api/
+Disallow: /demo/api/
+
+User-agent: SemrushBot
+Disallow: /api/
+Disallow: /demo/api/
+
+User-agent: *
+Allow: /
+Allow: /demo/
+Disallow: /api/
+Disallow: /demo/api/
+Disallow: /demo/pkg/
+Disallow: /demo/fw/
+Disallow: /assets/ourairports-vhf.tsv

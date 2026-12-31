@@ -1,7 +1,22 @@
 /*
   X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
   Referrer-Policy: strict-origin-when-cross-origin
-  Permissions-Policy: usb=(self), hid=(self), microphone=(self), local-network=(self), loopback-network=(self), local-network-access=(self)
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  Content-Security-Policy: frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'none'
+  Permissions-Policy: usb=(self), hid=(self), microphone=(self), geolocation=(self), local-network=(self), loopback-network=(self), local-network-access=(self)
+
+/img/share.png
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400
+
+/api/*
+  X-Robots-Tag: noindex, nofollow, noarchive, nosnippet
+
+/demo/api/*
+  X-Robots-Tag: noindex, nofollow, noarchive, nosnippet
 
 /demo
   Cache-Control: public, max-age=0, must-revalidate
@@ -13,6 +28,7 @@
   Cache-Control: public, max-age=0, must-revalidate
 
 /demo/pkg/*
+  X-Robots-Tag: noindex, nofollow, noarchive
   Cache-Control: public, max-age=0, must-revalidate
 
 /demo/pkg/*.wasm
@@ -23,6 +39,7 @@
   Cache-Control: public, max-age=0, must-revalidate
 
 /demo/fw/*.img
+  X-Robots-Tag: noindex, nofollow, noarchive
   Content-Type: application/octet-stream
   Cache-Control: public, max-age=86400
 

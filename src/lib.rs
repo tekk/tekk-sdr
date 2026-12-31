@@ -337,4 +337,25 @@ impl WebHandle {
         };
         app::enqueue_external_cmd(app::ExternalControlCmd::InjectDvSelfTest(p));
     }
+
+    #[wasm_bindgen]
+    pub fn set_voice_deinvert(
+        &self,
+        enabled: bool,
+        carrier_hz: f32,
+        split_band: bool,
+        split_hz: f32,
+    ) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::SetVoiceDeinvert {
+            enabled,
+            carrier_hz,
+            split_band,
+            split_hz,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn inject_deinvert_test_burst(&self) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::InjectDeinvertSelfTest);
+    }
 }
