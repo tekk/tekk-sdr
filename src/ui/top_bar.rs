@@ -270,11 +270,21 @@ pub fn show_top_bar(
         }
 
         if let Some(ps) = rds_ps.filter(|s| !s.trim().is_empty()) {
-            if ui.available_width() > 190.0 {
-                let pill = if ps.starts_with("DV ") {
+            let avail = ui.available_width();
+            if avail > 210.0 {
+                let raw_pill = if ps.starts_with("DV ") {
                     ps.trim().to_string()
                 } else {
                     format!("RDS {}", ps.trim())
+                };
+                // Reserve ~175 px on the right for `● IDLE | TekkSDR` so the pill never collides
+                let max_chars = (((avail - 185.0).max(64.0)) / 7.0) as usize;
+                let pill = if raw_pill.chars().count() > max_chars && max_chars > 6 {
+                    let mut s: String = raw_pill.chars().take(max_chars - 1).collect();
+                    s.push('…');
+                    s
+                } else {
+                    raw_pill
                 };
                 egui::Frame::new()
                     .fill(Color32::from_rgb(16, 32, 28))
@@ -326,7 +336,7 @@ pub fn show_top_bar(
                     .color(status_dot.1),
             );
 
-            if !is_mobile && ui.available_width() > 180.0 {
+            if !is_mobile && ui.available_width() > 285.0 {
                 let mb_s = bytes_per_sec / (1024.0 * 1024.0);
                 let sr_msps = sample_rate_hz as f64 / 1_000_000.0;
                 ui.label(
@@ -335,6 +345,13 @@ pub fn show_top_bar(
                     ))
                     .font(FontId::new(11.5, FontFamily::Monospace))
                     .color(theme::TEXT_MUTED),
+                );
+            } else if !is_mobile && ui.available_width() > 130.0 {
+                let sr_msps = sample_rate_hz as f64 / 1_000_000.0;
+                ui.label(
+                    egui::RichText::new(format!("{sr_msps:.2} MS/s"))
+                        .font(FontId::new(11.5, FontFamily::Monospace))
+                        .color(theme::TEXT_MUTED),
                 );
             }
 

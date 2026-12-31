@@ -1473,6 +1473,22 @@ impl DigitalVoiceDecoder {
     /// matched-filter + symbol-timing + frame-sync + vocoder pipeline, returning synthesized
     /// `48 000 Hz` speech audio samples so the user hears and sees live decoding immediately.
     pub fn run_self_test_burst(&mut self, proto: DvProtocolFilter) -> Vec<f32> {
+        // Start each test burst from a clean matched-filter & timing state while keeping call history
+        self.rrc_hist = [0.0; 21];
+        self.rrc_pos = 0;
+        self.resamp_phase = 0.0;
+        self.resamp_prev = 0.0;
+        self.afc_offset_state_hz = 0.0;
+        self.sample_idx_48k = 0;
+        self.prev_centered_hz = 0.0;
+        self.current_dmr_cc = 1;
+        self.current_dmr_slot = 2;
+        self.snapshot.source_label.clear();
+        self.snapshot.target_label.clear();
+        self.snapshot.text_message.clear();
+        self.snapshot.encrypted = false;
+        self.reset_tracking();
+
         let disc_48k = match proto {
             DvProtocolFilter::Auto | DvProtocolFilter::Dmr => {
                 build_test_dmr_disc_48k(2_317_001, 231, 2, 1)
