@@ -11,6 +11,7 @@ use crate::dsp::fft::{FftWindow, SpectrumEngine};
 use crate::dsp::hf_digital::HfDigitalEngine;
 use crate::dsp::rds::{RdsCharset, RdsSnapshot};
 use crate::dsp::rtl433::IsmDecoderEngine;
+use crate::dsp::sstv::SstvDecoderEngine;
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
 use crate::hardware::autodetect::{self, DetectedSdrDevice};
 use crate::hardware::js_bridge;
@@ -28,13 +29,14 @@ use crate::ui::hf_digital_panel::{render_hf_digital_sidebar_section, HfDigiUiAct
 use crate::ui::icons::{self, IconGlyph};
 use crate::ui::ism_terminal::{show_ism_sidebar_section, IsmUiActions};
 use crate::ui::spectrum::DisplaySettings;
+use crate::ui::sstv_panel::{render_sstv_sidebar_section, SstvUiActions, SstvUiState};
 
 fn default_true_open() -> bool {
     true
 }
 
-/// Fixed 9-module open/closed collapse state in default SDR++ module order:
-/// 1. Source, 2. Radio, 3. Audio, 4. Display, 5. Frequency Manager, 6. Recorder, 7. HF Digital, 8. ISM decode, 9. Debug Log.
+/// Fixed 10-module open/closed collapse state in default SDR++ module order:
+/// 1. Source, 2. Radio, 3. Audio, 4. Display, 5. Frequency Manager, 6. Recorder, 7. HF Digital, 8. SSTV, 9. ISM decode, 10. Debug Log.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SidebarCollapseState {
     pub source_open: bool,
@@ -45,6 +47,8 @@ pub struct SidebarCollapseState {
     pub recorder_open: bool,
     #[serde(default = "default_true_open")]
     pub hf_digital_open: bool,
+    #[serde(default = "default_true_open")]
+    pub sstv_open: bool,
     #[serde(default = "default_true_open")]
     pub ism_decode_open: bool,
     #[serde(default = "default_true_open")]
@@ -61,6 +65,7 @@ impl Default for SidebarCollapseState {
             freq_mgr_open: true,
             recorder_open: true,
             hf_digital_open: true,
+            sstv_open: true,
             ism_decode_open: true,
             debug_log_open: true,
         }
@@ -81,6 +86,7 @@ pub struct SidebarActions {
     pub start_recording: bool,
     pub stop_recording: bool,
     pub hf_digi: HfDigiUiActions,
+    pub sstv: SstvUiActions,
     pub ism: IsmUiActions,
     pub debug_log: DebugLogUiActions,
 }
@@ -101,6 +107,8 @@ pub fn show_sidebar(
     freq_mgr: &mut FrequencyManagerState,
     recorder: &mut WavRecorder,
     hf_digi: &mut HfDigitalEngine,
+    sstv: &mut SstvDecoderEngine,
+    sstv_ui: &mut SstvUiState,
     ism: &mut IsmDecoderEngine,
     debug_log_cfg: &mut DebugLogSettings,
     vfo_freq_hz: u64,
@@ -1311,7 +1319,21 @@ pub fn show_sidebar(
             );
 
             // ================================================================
-            // 8. ISM DECODE (Pure-Rust rtl_433 OOK/FSK Sub-GHz Decoder)
+            // 8. SSTV (Auto-Detect VIS + Free-Run Sync Image Decoder & PNG Export)
+            // ================================================================
+            sdrpp_module_section(
+                ui,
+                "mod_sstv",
+                "SSTV",
+                &mut collapse.sstv_open,
+                |ui| {
+                    let sstv_act = render_sstv_sidebar_section(ui, sstv, sstv_ui);
+                    actions.sstv.merge(sstv_act);
+                },
+            );
+
+            // ================================================================
+            // 9. ISM DECODE (Pure-Rust rtl_433 OOK/FSK Sub-GHz Decoder)
             // ================================================================
             sdrpp_module_section(
                 ui,
@@ -1326,7 +1348,7 @@ pub fn show_sidebar(
             );
 
             // ================================================================
-            // 9. DEBUG LOG (Structured WebUSB / Network / DSP Diagnostic Console)
+            // 10. DEBUG LOG (Structured WebUSB / Network / DSP Diagnostic Console)
             // ================================================================
             let (_, _, err_cnt) = debug_log::counts();
             let dbg_title = if err_cnt > 0 {

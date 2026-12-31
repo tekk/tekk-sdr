@@ -261,6 +261,50 @@ impl WebHandle {
     }
 
     #[wasm_bindgen]
+    pub fn start_sstv(&self) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::StartSstv);
+    }
+
+    #[wasm_bindgen]
+    pub fn stop_sstv(&self) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::StopSstv);
+    }
+
+    #[wasm_bindgen]
+    pub fn set_sstv_detached(&self, detached: bool) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::SetSstvDetached(detached));
+    }
+
+    #[wasm_bindgen]
+    pub fn select_sstv_mode(&self, mode_key: &str) {
+        let sel = if mode_key.trim().is_empty() || mode_key.trim().eq_ignore_ascii_case("auto") {
+            dsp::sstv::SstvModeSelection::Auto
+        } else if let Some(m) = dsp::sstv::SstvMode::from_key(mode_key) {
+            dsp::sstv::SstvModeSelection::Manual(m)
+        } else {
+            return;
+        };
+        app::enqueue_external_cmd(app::ExternalControlCmd::SelectSstvMode(sel));
+    }
+
+    #[wasm_bindgen]
+    pub fn inject_sstv_test(&self, mode_key: &str) {
+        let maybe_sel = if mode_key.trim().is_empty() {
+            None
+        } else if mode_key.trim().eq_ignore_ascii_case("auto") {
+            Some(dsp::sstv::SstvModeSelection::Auto)
+        } else {
+            dsp::sstv::SstvMode::from_key(mode_key).map(dsp::sstv::SstvModeSelection::Manual)
+        };
+        app::enqueue_external_cmd(app::ExternalControlCmd::InjectSstvSelfTest(maybe_sel));
+    }
+
+    #[wasm_bindgen]
+    pub fn save_sstv_png(&self) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::SaveSstvPng);
+    }
+
+    #[wasm_bindgen]
     pub fn select_demod_mode(&self, mode_key: &str) {
         use dsp::demod::DemodMode;
         let m = match mode_key.to_ascii_lowercase().as_str() {

@@ -577,12 +577,14 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
     out.push(bm_src("160m FT8", LIST_AMATEUR_RADIO, 1_840_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("80m FT8", LIST_AMATEUR_RADIO, 3_573_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("80m FreeDV RADE", LIST_AMATEUR_RADIO, 3_625_000, 2_800.0, DemodMode::Lsb, "FreeDV / IARU"));
+    out.push(bm_src("80m SSTV Calling", LIST_AMATEUR_RADIO, 3_730_000, 3_000.0, DemodMode::Lsb, "IARU Bandplan"));
     out.push(bm_src("40m CW QRP Center", LIST_AMATEUR_RADIO, 7_030_000, 600.0, DemodMode::Cw, "IARU Bandplan"));
     out.push(bm_src("40m WSPR", LIST_AMATEUR_RADIO, 7_038_600, 2_500.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("40m PSK31 / BPSK", LIST_AMATEUR_RADIO, 7_040_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("40m FT4", LIST_AMATEUR_RADIO, 7_047_500, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("40m FT8", LIST_AMATEUR_RADIO, 7_074_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("40m VARA HF / Winlink", LIST_AMATEUR_RADIO, 7_102_000, 2_800.0, DemodMode::Usb, "IARU Bandplan"));
+    out.push(bm_src("40m SSTV Calling", LIST_AMATEUR_RADIO, 7_171_000, 3_000.0, DemodMode::Lsb, "IARU Bandplan"));
     out.push(bm_src("40m FreeDV RADE", LIST_AMATEUR_RADIO, 7_177_000, 2_800.0, DemodMode::Lsb, "FreeDV / IARU"));
     out.push(bm_src("30m FT8", LIST_AMATEUR_RADIO, 10_136_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("20m CW QRP Center", LIST_AMATEUR_RADIO, 14_060_000, 600.0, DemodMode::Cw, "IARU Bandplan"));
@@ -592,12 +594,15 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
     out.push(bm_src("20m WSPR", LIST_AMATEUR_RADIO, 14_095_600, 2_500.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("20m VARA HF / Winlink", LIST_AMATEUR_RADIO, 14_105_000, 2_800.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("20m SSTV Calling", LIST_AMATEUR_RADIO, 14_230_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
+    out.push(bm_src("20m SSTV DX", LIST_AMATEUR_RADIO, 14_233_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("20m FreeDV RADE", LIST_AMATEUR_RADIO, 14_236_000, 2_800.0, DemodMode::Usb, "FreeDV / IARU"));
     out.push(bm_src("20m IARU Emergency", LIST_AMATEUR_RADIO, 14_300_000, 2_800.0, DemodMode::Usb, "IARU CoA"));
     out.push(bm_src("15m FT8", LIST_AMATEUR_RADIO, 21_074_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("15m FreeDV RADE", LIST_AMATEUR_RADIO, 21_313_000, 2_800.0, DemodMode::Usb, "FreeDV / IARU"));
+    out.push(bm_src("15m SSTV Calling", LIST_AMATEUR_RADIO, 21_340_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("10m FT8", LIST_AMATEUR_RADIO, 28_074_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("10m FreeDV RADE", LIST_AMATEUR_RADIO, 28_330_000, 2_800.0, DemodMode::Usb, "FreeDV / IARU"));
+    out.push(bm_src("10m SSTV Calling", LIST_AMATEUR_RADIO, 28_680_000, 3_000.0, DemodMode::Usb, "IARU Bandplan"));
     out.push(bm_src("10m FM Calling", LIST_AMATEUR_RADIO, 29_600_000, 12_500.0, DemodMode::Nfm, "IARU Bandplan"));
 
     // ------------------------------------------------------------------------

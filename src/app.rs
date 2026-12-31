@@ -10,6 +10,7 @@ use crate::debug_log::{self, DebugLogSettings};
 use crate::dsp::demod::DemodConfig;
 use crate::dsp::hf_digital::{HfDigiMode, HfDigiOutputFormat, HfDigiSettings};
 use crate::dsp::rtl433::IsmDecodeSettings;
+use crate::dsp::sstv::{SstvModeSelection, SstvSettings};
 use crate::dsp::DspPipeline;
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
 use crate::geo_presets::GeoLocationInfo;
@@ -21,6 +22,7 @@ use crate::ui::hf_digital_panel::{show_detached_hf_digital_window, HfDigiUiActio
 use crate::ui::ism_terminal::{show_detached_ism_terminal_window, IsmUiActions};
 use crate::ui::sidebar::{show_sidebar, SidebarCollapseState};
 use crate::ui::spectrum::{show_spectrum, DisplaySettings, SpectrumInteractionState};
+use crate::ui::sstv_panel::{show_detached_sstv_window, SstvUiActions, SstvUiState};
 use crate::ui::top_bar::{show_top_bar, TopBarState};
 use crate::ui::waterfall::WaterfallView;
 
@@ -64,6 +66,12 @@ pub struct TelemetrySnapshot {
     pub hf_digi_spots_decoded: u64,
     pub hf_digi_last_spot: String,
     pub rade_synced: bool,
+    pub sstv_running: bool,
+    pub sstv_detached: bool,
+    pub sstv_mode: String,
+    pub sstv_detection: String,
+    pub sstv_frames_decoded: u64,
+    pub sstv_current_line: usize,
     pub ism_running: bool,
     pub ism_detached: bool,
     pub ism_packets_decoded: u64,
@@ -83,6 +91,12 @@ pub enum ExternalControlCmd {
     SetHfDigitalDetached(bool),
     SelectHfDigitalMode(HfDigiMode),
     InjectHfDigitalSelfTest(Option<HfDigiMode>),
+    StartSstv,
+    StopSstv,
+    SetSstvDetached(bool),
+    SelectSstvMode(SstvModeSelection),
+    InjectSstvSelfTest(Option<SstvModeSelection>),
+    SaveSstvPng,
     StartIsmDecode,
     StopIsmDecode,
     SetIsmDetached(bool),
@@ -132,6 +146,8 @@ struct PersistedState {
     #[serde(default)]
     hf_digi: HfDigiSettings,
     #[serde(default)]
+    sstv: SstvSettings,
+    #[serde(default)]
     ism: IsmDecodeSettings,
     #[serde(default)]
     debug_log: DebugLogSettings,
@@ -150,6 +166,7 @@ impl Default for PersistedState {
             display: DisplaySettings::default(),
             freq_mgr: FrequencyManagerState::default(),
             hf_digi: HfDigiSettings::default(),
+            sstv: SstvSettings::default(),
             ism: IsmDecodeSettings::default(),
             debug_log: DebugLogSettings::default(),
         }
@@ -176,6 +193,7 @@ pub struct TekkSdrApp {
     top_bar_state: TopBarState,
     spectrum_state: SpectrumInteractionState,
     waterfall: WaterfallView,
+    sstv_ui_state: SstvUiState,
     pending_geo_update: Rc<RefCell<Option<GeoLocationInfo>>>,
     software_warning_dismissed: bool,
     webview_banner_dismissed: bool,
@@ -212,6 +230,7 @@ impl TekkSdrApp {
         let mut dsp = DspPipeline::default();
         dsp.iq_invert = persisted.source.iq_invert;
         dsp.hf_digi.settings = persisted.hf_digi;
+        dsp.sstv.settings = persisted.sstv;
         dsp.ism.settings = persisted.ism;
 
         let now = Instant::now();
@@ -232,6 +251,7 @@ impl TekkSdrApp {
             top_bar_state: TopBarState::default(),
             spectrum_state: SpectrumInteractionState::default(),
             waterfall: WaterfallView::default(),
+            sstv_ui_state: SstvUiState::default(),
             pending_geo_update: Rc::new(RefCell::new(None)),
             software_warning_dismissed: false,
             webview_banner_dismissed: false,
@@ -326,6 +346,7 @@ impl TekkSdrApp {
             display: self.display_cfg.clone(),
             freq_mgr: self.freq_mgr.clone(),
             hf_digi: self.dsp.hf_digi.settings.clone(),
+            sstv: self.dsp.sstv.settings.clone(),
             ism: self.dsp.ism.settings.clone(),
             debug_log: self.debug_log_cfg.clone(),
         };
@@ -563,6 +584,38 @@ impl TekkSdrApp {
         }
     }
 
+    fn apply_sstv_ui_actions(&mut self, act: SstvUiActions) {
+        if let Some((hz, dmode, bw)) = act.tune_preset {
+            self.demod_cfg.mode = dmode;
+            self.demod_cfg.bandwidth_hz = bw;
+            self.demod_cfg.snap_interval_hz = dmode.default_snap_hz();
+            self.tune_vfo(hz);
+            self.dsp.sstv.set_running(true);
+        }
+        if act.toggle_sstv {
+            let next = !self.dsp.sstv.running;
+            self.dsp.sstv.set_running(next);
+        }
+        if act.run_self_test {
+            self.dsp.sstv.run_self_test(
+                self.vfo_freq_hz,
+                &js_bridge::js_iso_local_time,
+                &js_bridge::js_timestamp_tag,
+            );
+        }
+        if act.save_png {
+            let tag = js_bridge::js_timestamp_tag();
+            if let Some((fname, png_bytes)) = self.dsp.sstv.export_current_png(&tag) {
+                js_bridge::js_download_file(&fname, "image/png", &png_bytes);
+                log::info!(
+                    "[SSTV] Saved decoded SSTV image {} ({} B)",
+                    fname,
+                    png_bytes.len()
+                );
+            }
+        }
+    }
+
     fn apply_ism_ui_actions(&mut self, act: IsmUiActions) {
         if let Some(hz) = act.tune_ism_freq_hz {
             self.tune_vfo(hz);
@@ -774,6 +827,34 @@ impl TekkSdrApp {
                     }
                     self.run_hf_digi_self_test_with_audio();
                 }
+                ExternalControlCmd::StartSstv => {
+                    self.dsp.sstv.set_running(true);
+                }
+                ExternalControlCmd::StopSstv => {
+                    self.dsp.sstv.set_running(false);
+                }
+                ExternalControlCmd::SetSstvDetached(detached) => {
+                    self.dsp.sstv.settings.viewer_detached = detached;
+                }
+                ExternalControlCmd::SelectSstvMode(sel) => {
+                    self.dsp.sstv.settings.mode_selection = sel;
+                }
+                ExternalControlCmd::InjectSstvSelfTest(maybe_sel) => {
+                    if let Some(sel) = maybe_sel {
+                        self.dsp.sstv.settings.mode_selection = sel;
+                    }
+                    self.dsp.sstv.run_self_test(
+                        self.vfo_freq_hz,
+                        &js_bridge::js_iso_local_time,
+                        &js_bridge::js_timestamp_tag,
+                    );
+                }
+                ExternalControlCmd::SaveSstvPng => {
+                    let tag = js_bridge::js_timestamp_tag();
+                    if let Some((fname, png_bytes)) = self.dsp.sstv.export_current_png(&tag) {
+                        js_bridge::js_download_file(&fname, "image/png", &png_bytes);
+                    }
+                }
                 ExternalControlCmd::StartIsmDecode => {
                     self.dsp.ism.start(self.vfo_freq_hz);
                 }
@@ -850,6 +931,15 @@ impl TekkSdrApp {
 
         if self.recorder.auto_stopped_limit {
             self.stop_and_download_recording();
+        }
+
+        while let Some((fname, png_bytes)) = self.dsp.sstv.pending_auto_saves.pop_front() {
+            js_bridge::js_download_file(&fname, "image/png", &png_bytes);
+            log::info!(
+                "[SSTV] Auto-saved completed SSTV image {} ({} B)",
+                fname,
+                png_bytes.len()
+            );
         }
 
         // Step FFT + Waterfall at configured FPS
@@ -935,6 +1025,12 @@ impl TekkSdrApp {
                 hf_digi_spots_decoded: self.dsp.hf_digi.total_decoded,
                 hf_digi_last_spot: self.dsp.hf_digi.last_spot_summary.clone(),
                 rade_synced: self.dsp.hf_digi.rade.telemetry.synced,
+                sstv_running: self.dsp.sstv.running,
+                sstv_detached: self.dsp.sstv.settings.viewer_detached,
+                sstv_mode: self.dsp.sstv.active_mode.badge().to_string(),
+                sstv_detection: self.dsp.sstv.detection_badge.to_string(),
+                sstv_frames_decoded: self.dsp.sstv.frames_decoded,
+                sstv_current_line: self.dsp.sstv.current_line,
                 ism_running: self.dsp.ism.running,
                 ism_detached: self.dsp.ism.settings.terminal_detached,
                 ism_packets_decoded: self.dsp.ism.packets_decoded,
@@ -1018,7 +1114,10 @@ impl TekkSdrApp {
                     .compact_pill()
                     .map(|p| format!("DV {p}"))
             } else {
-                self.dsp.hf_digi.compact_top_pill()
+                self.dsp
+                    .hf_digi
+                    .compact_top_pill()
+                    .or_else(|| self.dsp.sstv.compact_top_pill())
             };
         let live_rds_ps = live_pill_owned.as_deref();
 
@@ -1249,6 +1348,8 @@ impl TekkSdrApp {
                     &mut self.freq_mgr,
                     &mut self.recorder,
                     &mut self.dsp.hf_digi,
+                    &mut self.dsp.sstv,
+                    &mut self.sstv_ui_state,
                     &mut self.dsp.ism,
                     &mut self.debug_log_cfg,
                     self.vfo_freq_hz,
@@ -1320,6 +1421,7 @@ impl TekkSdrApp {
                 self.stop_and_download_recording();
             }
             self.apply_hf_digi_ui_actions(act.hf_digi);
+            self.apply_sstv_ui_actions(act.sstv);
             self.apply_ism_ui_actions(act.ism);
             self.apply_debug_log_actions(&ctx, act.debug_log);
         }
@@ -1447,6 +1549,10 @@ impl TekkSdrApp {
 
         let detached_hf_act = show_detached_hf_digital_window(&ctx, &mut self.dsp.hf_digi);
         self.apply_hf_digi_ui_actions(detached_hf_act);
+
+        let detached_sstv_act =
+            show_detached_sstv_window(&ctx, &mut self.dsp.sstv, &mut self.sstv_ui_state);
+        self.apply_sstv_ui_actions(detached_sstv_act);
 
         let detached_ism_act = show_detached_ism_terminal_window(
             &ctx,
@@ -1694,6 +1800,53 @@ mod tests {
 
         app.dsp.hf_digi.settings.terminal_detached = true;
         raw_input.time = Some(0.4);
+        let mut out2 = ctx.run_ui(raw_input, |ui| {
+            app.step_logic(ui.ctx());
+            app.show_ui(ui);
+        });
+        out2.textures_delta.clear();
+    }
+
+    #[test]
+    fn sstv_module_autodetects_renders_docked_detached_and_exports_png() {
+        let ctx = egui::Context::default();
+        let mut app = TekkSdrApp::new_with_storage(&ctx, None);
+        app.demod_cfg.mode = crate::dsp::demod::DemodMode::Usb;
+        app.demod_cfg.bandwidth_hz = 3_000.0;
+        app.vfo_freq_hz = 14_230_000;
+
+        app.dsp.sstv.settings.mode_selection = SstvModeSelection::Auto;
+        app.dsp.sstv.run_self_test(
+            app.vfo_freq_hz,
+            &js_bridge::js_iso_local_time,
+            &js_bridge::js_timestamp_tag,
+        );
+        assert_eq!(app.dsp.sstv.frames_decoded, 1);
+        assert_eq!(app.dsp.sstv.detection_badge, "VIS Auto");
+        let (fname, png_bytes) = app
+            .dsp
+            .sstv
+            .export_current_png("test")
+            .expect("savable SSTV PNG");
+        assert!(fname.ends_with(".png"));
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let mut raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1366.0, 920.0),
+            )),
+            time: Some(0.5),
+            ..Default::default()
+        };
+        let mut out1 = ctx.run_ui(raw_input.clone(), |ui| {
+            app.step_logic(ui.ctx());
+            app.show_ui(ui);
+        });
+        out1.textures_delta.clear();
+
+        app.dsp.sstv.settings.viewer_detached = true;
+        raw_input.time = Some(0.6);
         let mut out2 = ctx.run_ui(raw_input, |ui| {
             app.step_logic(ui.ctx());
             app.show_ui(ui);

@@ -6,6 +6,7 @@ pub mod filters;
 pub mod hf_digital;
 pub mod rds;
 pub mod rtl433;
+pub mod sstv;
 
 use std::collections::VecDeque;
 
@@ -22,6 +23,7 @@ pub struct DspPipeline {
     pub spectrum: SpectrumEngine,
     pub demod: Demodulator,
     pub hf_digi: hf_digital::HfDigitalEngine,
+    pub sstv: sstv::SstvDecoderEngine,
     pub ism: rtl433::IsmDecoderEngine,
     nco: Nco,
     decimator: ComplexFirDecimator,
@@ -41,6 +43,7 @@ impl Default for DspPipeline {
             spectrum: SpectrumEngine::new(8192, FftWindow::BlackmanHarris),
             demod: Demodulator::default(),
             hf_digi: hf_digital::HfDigitalEngine::default(),
+            sstv: sstv::SstvDecoderEngine::default(),
             ism: rtl433::IsmDecoderEngine::default(),
             nco: Nco::new(0.0, 2_400_000.0),
             decimator: ComplexFirDecimator::new(2_400_000.0, 240_000.0),
@@ -142,6 +145,18 @@ impl DspPipeline {
                 audio_sample_rate,
                 vfo_freq_hz,
                 &crate::hardware::js_bridge::js_iso_local_time,
+            );
+        }
+
+        // 4c. Pure-Rust SSTV Auto-Detect Image Decoder (VIS + Free-Run Sync across 16 modes)
+        if self.sstv.running {
+            self.sstv.process_demod_audio(
+                &self.audio_left,
+                &self.audio_right,
+                audio_sample_rate,
+                vfo_freq_hz,
+                &crate::hardware::js_bridge::js_iso_local_time,
+                &crate::hardware::js_bridge::js_timestamp_tag,
             );
         }
 

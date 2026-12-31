@@ -4,5 +4,6 @@ pub mod icons;
 pub mod ism_terminal;
 pub mod sidebar;
 pub mod spectrum;
+pub mod sstv_panel;
 pub mod top_bar;
 pub mod waterfall;

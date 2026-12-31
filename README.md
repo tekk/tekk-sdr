@@ -17,9 +17,10 @@
 
 ## Highlights
 
-- **SDR++ Dark Instrument Workflow:** 10-digit scroll-wheel / click VFO with automatic passband offset tuning, live SNR peak bar, interactive bookmark flags (with automatic overlap pop-down & click-to-apply), split high-rate FFT spectrum (`2048`–`16384` pt) + circular 60 fps WebGL2 waterfall (5 colormaps + Canvas 2D software fallback), and 9 collapsible modules (`Source`, `Radio`, `Audio`, `Display`, `Frequency Manager`, `Recorder`, `HF Digital`, `ISM decode`, `Debug Log`).
+- **SDR++ Dark Instrument Workflow:** 10-digit scroll-wheel / click VFO with automatic passband offset tuning, live SNR peak bar, interactive bookmark flags (with automatic overlap pop-down & click-to-apply), split high-rate FFT spectrum (`2048`–`16384` pt) + circular 60 fps WebGL2 waterfall (5 colormaps + Canvas 2D software fallback), and 10 collapsible modules (`Source`, `Radio`, `Audio`, `Display`, `Frequency Manager`, `Recorder`, `HF Digital`, `SSTV`, `ISM decode`, `Debug Log`).
 - **Universal SDR Auto-Detection & Direct Browser Drivers (`WebUSB` / `WebHID` / `WebAudio`):**
   - Automatic USB/HID hotplug detection, passive read-only board/firmware/sample-rate probing, and per-model hardware presets across all receiver families.
+- **Pure-Rust `SSTV` Auto-Detect Image Decoder & PNG Saver (16 Modes):** Automatic **VIS Digital Header** + **Mid-Transmission Free-Run Horizontal Sync** detection across **Martin** (`M1`, `M2`), **Scottie** (`S1`, `S2`, `DX`), **PD / ISS ARISS** (`PD 50`, `PD 90`, `PD 120`, `PD 160`, `PD 180`, `PD 240`), **Robot** (`36`, `72`, `24 B/W`), **Wraase `SC2-180`**, and **Pasokon `P3`** — featuring `1900 Hz` leader AFC, real-time `Slant (ppm)` skew re-rendering, live scanline preview + detachable floating gallery, and one-click **`Save PNG`** / **`Auto-Save PNG`** lossless export with embedded radio metadata.
 - **Pure-Rust `HF Digital` Suite (24 Modes — WSJT-X, PSK, FreeDV RADE v1/v2 & VARA):** Browser-native demodulation across **all 13 WSJT-X modes** (`FT8`, `FT4`, `WSPR`, `JT65`, `JT9`, `JT4`, `Q65`, `MSK144`, `FST4`, `FST4W`, `SuperFox`, `Echo`, `FreqCal`), **7 PSK conversational modes** (`BPSK31/63/125/250` & `QPSK31/63/125` with ITU-R M.2034 Varicode & Viterbi FEC), **FreeDV `RADE v1` & `RADE v2` HF digital voice** (with live `48 kHz` WebAudio speech synthesis & `EOO` callsign decode), and **`VARA HF` / `VARA FM`** OFDM link & speed-level (`SL1–SL15`) monitoring — complete with one-click IARU band presets, detachable colored WSJT-X `Band Activity` terminal, and `ALL.TXT` / `.jsonl` export.
 - **Pure-Rust Digital Voice (`DV`) Decoders & Speech Vocoders:** Real-time browser-native demodulation and live voice synthesis for **DMR** (Tier I/II 2-slot TDMA), **C4FM / YSF** (Yaesu System Fusion `DN` & `VW`), **D-STAR** (JARL `4800 bps` GMSK), **APCO P25 Phase 1**, **NXDN48 / NXDN96 & dPMR446**, and **M17** (`Codec2 3200`) — complete with parallel `Auto` protocol detection, clean-room `AMBE+2` / `AMBE` / `IMBE` / `Codec2` vocoders, digital sync squelch, Yaesu-style `AMS` analog FM fallback, automatic encrypted-stream muting, and live QSO callsign / Talkgroup history.
 - **Pure-Rust `rtl_433` Sub-GHz `ISM decode` Module:** Independent 250 kS/s OOK/2-FSK baseband decoder supporting 18 weather, thermo-hygrometer, TPMS, and remote sensor protocols with a detachable colored terminal (`KV` & `JSON`), `-A` pulse analyzer, and `.jsonl` export.
@@ -63,6 +64,23 @@ Open the **`HF Digital`** module in the left sidebar (or pop out its floating **
 | **BPSK & QPSK** *(`31/63/125/250`)* | `31.25 / 62.5 / 125 / 250 Bd` DBPSK & DQPSK | ITU-R M.2034 G3PLX Varicode + `K=5` Viterbi (QPSK) | Costas AFC + Gardiner timing lock & live streaming conversational RX text |
 | **FreeDV RADE v2 & v1** | `820 Hz` 14-carr pilotless (`v2`) · `1 500 Hz` 30-carr pilot (`v1`) | ML/autoencoder latent decoder + `48 kHz` speech synth | Live WebAudio voice playback, blind CP timing/CFO/PAPR telemetry & `EOO` callsign |
 | **VARA HF & VARA FM** | `500/2300/2750 Hz` `37.5 Bd` OFDM · `Narrow/Wide` `42 Bd` OFDM | Clean-room OFDM PHY + 24-bit callsign hash | `Connect Request` target callsign matcher, `ACK/NAK`, `SL1–SL15` (`BPSK`–`32-QAM`) bitrate & `[WL2K-...]` banners |
+
+## SSTV Image Decoder (`Auto-Detect` & Lossless `PNG` Export)
+
+Open the **`SSTV`** module in the left sidebar (or detach its resizable floating **`SSTV — Auto-Detect Image Decoder & PNG Gallery`** window) to receive Slow-Scan Television images on HF (`80m`–`10m` SSB) and VHF satellites (**ISS / ARISS `145.800 MHz` NFM**) directly inside the browser tab.
+
+- **Dual-Stage Auto-Detection (`VIS Header` + `Free-Run Sync`):** Leave Mode on **`Auto (VIS + Free-Run Sync)`** to automatically identify any incoming transmission from its 8-bit `1900 / 1200 / 1100 / 1300 Hz` VIS digital calibration header (with soft-bit parity recovery and automatic **`AFC`** carrier-offset tracking up to `±100 Hz`), **or** lock onto an already-in-progress transmission mid-image within 3 horizontal `1200 Hz` sync pulses!
+- **One-Click `Save PNG`, `Auto-Save PNG` & 12-Frame Gallery:** Click **`Save PNG`** at any time (during or after reception) to download a zero-dependency lossless 24-bit RGB `.png` (`tekksdr_sstv_<MODE>_<FREQ>_<TIMESTAMP>.png`) containing embedded `PNG tEXt` log metadata (mode, resolution, dial frequency, UTC timestamp, and AFC offset), or enable **`Auto-Save PNG`** for unattended ISS passes and 20m SSTV monitoring.
+- **Live `Slant (ppm)` Skew Re-Rendering & Verified Presets:** Drag the **`Slant`** slider (`-400 .. +400 ppm`) to straighten tilted images in real time without re-receiving, and jump directly to verified IARU / ARISS calling frequencies (`3.730`, `7.171`, `14.230`, `14.233`, `21.340`, `28.680`, and `145.800 MHz`).
+
+| SSTV Family & Modes | VIS Codes | Native Resolution | Color Encoding & Frame Duration |
+| --- | --- | --- | --- |
+| **Martin M1 & M2** *(Europe HF Standard)* | `VIS 44`, `VIS 40` | `320 × 256` | Sequential `G-B-R` RGB · `114.3 s` (`M1`), `58.1 s` (`M2`) |
+| **Scottie S1, S2 & DX** *(North America & DX)* | `VIS 60`, `56`, `76` | `320 × 256` | Mid-line sync `G-B-[Sync]-R` RGB · `109.6 s` (`S1`), `71.1 s` (`S2`), `268.9 s` (`DX`) |
+| **PD 120 & PD 180** *(ISS / ARISS Space Station)* | `VIS 95`, `VIS 96` | `640 × 496` | Dual-line `Y0 · R-Y · B-Y · Y1` YCrCb · `126.1 s` (`PD120`), `187.1 s` (`PD180`) |
+| **PD 50, PD 90, PD 160 & PD 240** | `VIS 93`, `99`, `98`, `97` | `320×256` / `512×400` / `640×496` | Dual-line `Y0 · R-Y · B-Y · Y1` YCrCb · `50.6 s` to `248.0 s` |
+| **Robot 36, Robot 72 & Robot 24 B/W** | `VIS 8`, `12`, `10` | `320 × 240` | `4:2:0` (`1500/2300 Hz` R-Y/B-Y separator, `36 s`), `4:2:2` (`72 s`) & Monochrome (`24 s`) |
+| **Wraase SC2-180 & Pasokon P3** *(High-SNR DX)* | `VIS 55`, `VIS 113` | `320 × 256` / `640 × 496` | Sequential `R-G-B` · `182.0 s` (`SC2-180`), `203.0 s` (`Pasokon P3`) |
 
 ## Supported Devices
 

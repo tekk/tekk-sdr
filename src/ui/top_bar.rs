@@ -376,7 +376,7 @@ pub fn show_top_bar(
 fn format_live_top_pill(raw: &str, colon_for_rds: bool) -> String {
     let t = raw.trim();
     const PREFIXED_BADGES: &[&str] = &[
-        "RDS ", "DV ", "HF ", "FT8 ", "FT4 ", "WSPR ", "JT65 ", "JT9 ", "JT4 ", "Q65 ",
+        "RDS ", "DV ", "HF ", "SSTV ", "FT8 ", "FT4 ", "WSPR ", "JT65 ", "JT9 ", "JT4 ", "Q65 ",
         "MSK144 ", "FST4 ", "FST4W ", "SFOX ", "ECHO ", "FCAL ", "PSK31 ", "PSK63 ", "PSK125 ",
         "PSK250 ", "QPSK31 ", "QPSK63 ", "QPSK125 ", "RADEv1 ", "RADEv2 ", "VARA",
     ];
