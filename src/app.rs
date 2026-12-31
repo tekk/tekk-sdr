@@ -46,6 +46,11 @@ pub struct TelemetrySnapshot {
     pub rds_pi: Option<String>,
     pub rds_ps: String,
     pub rds_rt: String,
+    pub dv_synced: bool,
+    pub dv_mode_badge: String,
+    pub dv_source: String,
+    pub dv_target: String,
+    pub dv_voice_frames: u64,
     pub fft_min_bin_db: f32,
     pub fft_max_bin_db: f32,
     pub detected_location: String,
@@ -69,6 +74,8 @@ pub enum ExternalControlCmd {
     StopIsmDecode,
     SetIsmDetached(bool),
     InjectIsmSelfTest,
+    SelectDemodMode(crate::dsp::demod::DemodMode),
+    InjectDvSelfTest(crate::dsp::digital_voice::DvProtocolFilter),
     SetDebugLogDetached(bool),
 }
 
@@ -372,6 +379,7 @@ impl TekkSdrApp {
         let clamped = target_vfo_hz.clamp(10_000, 6_000_000_000);
         if clamped.abs_diff(self.vfo_freq_hz) > 25_000 {
             self.dsp.demod.rds.reset_station();
+            self.dsp.demod.dv.reset_all();
         }
         self.vfo_freq_hz = clamped;
 
@@ -391,6 +399,7 @@ impl TekkSdrApp {
         let delta = new_center_hz as i64 - self.center_freq_hz as i64;
         if delta.unsigned_abs() > 25_000 {
             self.dsp.demod.rds.reset_station();
+            self.dsp.demod.dv.reset_all();
         }
         self.center_freq_hz = new_center_hz.clamp(10_000, 6_000_000_000);
         self.vfo_freq_hz = (self.vfo_freq_hz as i64 + delta).clamp(10_000, 6_000_000_000) as u64;
@@ -403,6 +412,9 @@ impl TekkSdrApp {
         self.demod_cfg.snap_interval_hz = bm.mode.default_snap_hz();
         if bm.mode != crate::dsp::demod::DemodMode::Wfm {
             self.dsp.demod.rds.reset_station();
+        }
+        if bm.mode != crate::dsp::demod::DemodMode::Dv {
+            self.dsp.demod.dv.reset_all();
         }
         self.tune_vfo(bm.frequency_hz);
     }
@@ -439,6 +451,36 @@ impl TekkSdrApp {
         if let Some((filename, wav_bytes)) = self.recorder.stop_and_finalize(&tag) {
             js_bridge::js_download_file(&filename, "audio/wav", &wav_bytes);
         }
+    }
+
+    fn run_dv_self_test_with_audio(&mut self) {
+        self.audio.ensure_started();
+        let pcm_48k = self
+            .dsp
+            .demod
+            .dv
+            .run_self_test_burst(self.demod_cfg.dv_protocol);
+        if pcm_48k.is_empty() {
+            return;
+        }
+        self.recorder
+            .push_audio_stereo(&pcm_48k, &pcm_48k, false);
+        let gain = if self.audio.settings.muted {
+            0.0
+        } else {
+            self.audio.settings.volume.clamp(0.0, 1.5)
+        };
+        let audio_sr = self.audio.sample_rate().clamp(8_000.0, 192_000.0);
+        let ratio = (48_000.0 / audio_sr) as f64;
+        let q = self.audio.queue_mut();
+        let mut pos = 0.0f64;
+        while (pos as usize) < pcm_48k.len() {
+            let s = pcm_48k[pos as usize] * gain;
+            q.push_back(s);
+            q.push_back(s);
+            pos += ratio;
+        }
+        self.audio.flush_to_browser();
     }
 
     fn apply_ism_ui_actions(&mut self, act: IsmUiActions) {
@@ -648,6 +690,16 @@ impl TekkSdrApp {
                         .ism
                         .run_self_test_iq_burst(self.vfo_freq_hz, &js_bridge::js_iso_local_time);
                 }
+                ExternalControlCmd::SelectDemodMode(m) => {
+                    self.demod_cfg.mode = m;
+                    self.demod_cfg.bandwidth_hz = m.default_bandwidth_hz();
+                    self.demod_cfg.snap_interval_hz = m.default_snap_hz();
+                }
+                ExternalControlCmd::InjectDvSelfTest(proto) => {
+                    self.demod_cfg.mode = crate::dsp::demod::DemodMode::Dv;
+                    self.demod_cfg.dv_protocol = proto;
+                    self.run_dv_self_test_with_audio();
+                }
                 ExternalControlCmd::SetDebugLogDetached(detached) => {
                     self.debug_log_cfg.detached = detached;
                 }
@@ -769,6 +821,11 @@ impl TekkSdrApp {
                 rds_pi: self.dsp.demod.rds.snapshot.pi_hex(),
                 rds_ps: self.dsp.demod.rds.snapshot.display_ps().trim().to_string(),
                 rds_rt: self.dsp.demod.rds.snapshot.radiotext.clone(),
+                dv_synced: self.dsp.demod.dv.snapshot.synced,
+                dv_mode_badge: self.dsp.demod.dv.snapshot.mode_badge.clone(),
+                dv_source: self.dsp.demod.dv.snapshot.source_label.clone(),
+                dv_target: self.dsp.demod.dv.snapshot.target_label.clone(),
+                dv_voice_frames: self.dsp.demod.dv.snapshot.voice_frames_decoded,
                 fft_min_bin_db: fft_min_bin,
                 fft_max_bin_db: fft_max_bin,
                 detected_location: self.freq_mgr.detected_location.clone(),
@@ -844,13 +901,22 @@ impl TekkSdrApp {
         } else {
             46.0
         };
-        let live_rds_ps = if self.demod_cfg.mode == crate::dsp::demod::DemodMode::Wfm
-            && self.dsp.demod.rds.snapshot.synced
-        {
-            Some(self.dsp.demod.rds.snapshot.display_ps())
-        } else {
-            None
-        };
+        let live_pill_owned: Option<String> =
+            if self.demod_cfg.mode == crate::dsp::demod::DemodMode::Wfm
+                && self.dsp.demod.rds.snapshot.synced
+            {
+                Some(self.dsp.demod.rds.snapshot.display_ps().to_string())
+            } else if self.demod_cfg.mode == crate::dsp::demod::DemodMode::Dv {
+                self.dsp
+                    .demod
+                    .dv
+                    .snapshot
+                    .compact_pill()
+                    .map(|p| format!("DV {p}"))
+            } else {
+                None
+            };
+        let live_rds_ps = live_pill_owned.as_deref();
 
         let top_actions = egui::Panel::top("sdrpp_top_toolbar")
             .exact_size(top_bar_h)
@@ -1072,6 +1138,7 @@ impl TekkSdrApp {
                     &mut self.demod_cfg,
                     self.dsp.demod.stereo_pilot_locked,
                     &self.dsp.demod.rds.snapshot,
+                    &self.dsp.demod.dv.snapshot,
                     self.dsp.demod.squelch.level_db(),
                     &mut self.audio,
                     &mut self.display_cfg,
@@ -1085,8 +1152,13 @@ impl TekkSdrApp {
                 )
             });
 
-        if self.demod_cfg.mode != prev_mode && self.demod_cfg.mode != crate::dsp::demod::DemodMode::Wfm {
-            self.dsp.demod.rds.reset_station();
+        if self.demod_cfg.mode != prev_mode {
+            if self.demod_cfg.mode != crate::dsp::demod::DemodMode::Wfm {
+                self.dsp.demod.rds.reset_station();
+            }
+            if self.demod_cfg.mode != crate::dsp::demod::DemodMode::Dv {
+                self.dsp.demod.dv.reset_all();
+            }
         }
 
         if let Some(inner) = side_resp {
@@ -1096,6 +1168,12 @@ impl TekkSdrApp {
             }
             if act.reset_rds {
                 self.dsp.demod.rds.reset_station();
+            }
+            if act.reset_dv {
+                self.dsp.demod.dv.clear_history_and_state();
+            }
+            if act.test_dv_burst {
+                self.run_dv_self_test_with_audio();
             }
             if act.source_gain_changed {
                 self.hardware.send_gain_update(&self.source_cfg);
@@ -1436,5 +1514,33 @@ mod tests {
             app.hardware.shared.borrow().connecting && !app.hardware.shared.borrow().stop_flag,
             "duplicate touch tap within 450 ms while connecting must not abort connection"
         );
+    }
+
+    #[test]
+    fn dv_mode_renders_panel_top_pill_and_queues_synthesized_audio() {
+        let ctx = egui::Context::default();
+        let mut app = TekkSdrApp::new_with_storage(&ctx, None);
+        app.demod_cfg.mode = crate::dsp::demod::DemodMode::Dv;
+        app.demod_cfg.bandwidth_hz = crate::dsp::demod::DemodMode::Dv.default_bandwidth_hz();
+        app.run_dv_self_test_with_audio();
+
+        assert!(app.dsp.demod.dv.snapshot.synced);
+        assert_eq!(app.dsp.demod.dv.snapshot.source_label, "2317001");
+        assert_eq!(app.dsp.demod.dv.snapshot.target_label, "TG 231");
+        assert!(!app.dsp.demod.dv.snapshot.recent_calls.is_empty());
+
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            time: Some(0.2),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw_input, |ui| {
+            app.step_logic(ui.ctx());
+            app.show_ui(ui);
+        });
+        out.textures_delta.clear();
     }
 }

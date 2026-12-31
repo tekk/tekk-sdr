@@ -227,4 +227,38 @@ impl WebHandle {
     pub fn inject_ism_test_burst(&self) {
         app::enqueue_external_cmd(app::ExternalControlCmd::InjectIsmSelfTest);
     }
+
+    #[wasm_bindgen]
+    pub fn select_demod_mode(&self, mode_key: &str) {
+        use dsp::demod::DemodMode;
+        let m = match mode_key.to_ascii_lowercase().as_str() {
+            "wfm" => Some(DemodMode::Wfm),
+            "nfm" => Some(DemodMode::Nfm),
+            "am" => Some(DemodMode::Am),
+            "usb" => Some(DemodMode::Usb),
+            "lsb" => Some(DemodMode::Lsb),
+            "cw" => Some(DemodMode::Cw),
+            "raw" => Some(DemodMode::Raw),
+            "dv" => Some(DemodMode::Dv),
+            _ => None,
+        };
+        if let Some(mode) = m {
+            app::enqueue_external_cmd(app::ExternalControlCmd::SelectDemodMode(mode));
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn inject_dv_test_burst(&self, proto_key: &str) {
+        use dsp::digital_voice::DvProtocolFilter;
+        let p = match proto_key.to_ascii_lowercase().as_str() {
+            "dmr" => DvProtocolFilter::Dmr,
+            "c4fm" | "ysf" => DvProtocolFilter::C4fmYsf,
+            "dstar" | "d-star" => DvProtocolFilter::DStar,
+            "p25" => DvProtocolFilter::P25,
+            "nxdn" | "dpmr" => DvProtocolFilter::NxdnDpmr,
+            "m17" => DvProtocolFilter::M17,
+            _ => DvProtocolFilter::Auto,
+        };
+        app::enqueue_external_cmd(app::ExternalControlCmd::InjectDvSelfTest(p));
+    }
 }

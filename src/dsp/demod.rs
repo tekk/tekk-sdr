@@ -4,10 +4,15 @@ use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 
 use super::agc::{AgcMode, AgcProcessor, SquelchProcessor};
+use super::digital_voice::{DigitalVoiceDecoder, DmrSlotFilter, DvProtocolFilter};
 use super::filters::{
     BiquadLowPass, ComplexBandpassFir, DcBlocker, DeemphasisFilter, FractionalStereoResampler,
 };
 use super::rds::{RdsCharset, RdsDecoder};
+
+fn default_true_bool() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DemodMode {
@@ -19,10 +24,11 @@ pub enum DemodMode {
     Lsb,
     Cw,
     Raw,
+    Dv,
 }
 
 impl DemodMode {
-    pub const ALL: [DemodMode; 7] = [
+    pub const ALL: [DemodMode; 8] = [
         DemodMode::Wfm,
         DemodMode::Nfm,
         DemodMode::Am,
@@ -30,6 +36,7 @@ impl DemodMode {
         DemodMode::Lsb,
         DemodMode::Cw,
         DemodMode::Raw,
+        DemodMode::Dv,
     ];
 
     pub fn label(self) -> &'static str {
@@ -41,13 +48,14 @@ impl DemodMode {
             DemodMode::Lsb => "LSB",
             DemodMode::Cw => "CW",
             DemodMode::Raw => "RAW",
+            DemodMode::Dv => "DV",
         }
     }
 
     pub fn default_bandwidth_hz(self) -> f32 {
         match self {
             DemodMode::Wfm => 200_000.0,
-            DemodMode::Nfm => 12_500.0,
+            DemodMode::Nfm | DemodMode::Dv => 12_500.0,
             DemodMode::Am => 10_000.0,
             DemodMode::Usb | DemodMode::Lsb => 2_800.0,
             DemodMode::Cw => 500.0,
@@ -59,6 +67,7 @@ impl DemodMode {
         match self {
             DemodMode::Wfm => (50_000.0, 300_000.0),
             DemodMode::Nfm => (4_000.0, 30_000.0),
+            DemodMode::Dv => (5_000.0, 25_000.0),
             DemodMode::Am => (2_500.0, 25_000.0),
             DemodMode::Usb | DemodMode::Lsb => (500.0, 6_000.0),
             DemodMode::Cw => (50.0, 2_000.0),
@@ -70,6 +79,7 @@ impl DemodMode {
         match self {
             DemodMode::Wfm => 100_000,
             DemodMode::Nfm => 12_500,
+            DemodMode::Dv => 6_250,
             DemodMode::Am => 5_000,
             DemodMode::Usb | DemodMode::Lsb => 500,
             DemodMode::Cw => 100,
@@ -81,9 +91,12 @@ impl DemodMode {
         match self {
             DemodMode::Wfm => 240_000.0,
             DemodMode::Raw => 96_000.0,
-            DemodMode::Nfm | DemodMode::Am | DemodMode::Usb | DemodMode::Lsb | DemodMode::Cw => {
-                48_000.0
-            }
+            DemodMode::Nfm
+            | DemodMode::Dv
+            | DemodMode::Am
+            | DemodMode::Usb
+            | DemodMode::Lsb
+            | DemodMode::Cw => 48_000.0,
         }
     }
 
@@ -144,6 +157,14 @@ pub struct DemodConfig {
     pub rds_charset: RdsCharset,
     pub nfm_deemphasis: bool,
     pub cw_tone_hz: f32,
+    #[serde(default)]
+    pub dv_protocol: DvProtocolFilter,
+    #[serde(default)]
+    pub dv_dmr_slot: DmrSlotFilter,
+    #[serde(default)]
+    pub dv_ams_analog_fallback: bool,
+    #[serde(default = "default_true_bool")]
+    pub dv_mute_encrypted: bool,
 }
 
 impl Default for DemodConfig {
@@ -160,6 +181,10 @@ impl Default for DemodConfig {
             rds_charset: RdsCharset::Auto,
             nfm_deemphasis: true,
             cw_tone_hz: 700.0,
+            dv_protocol: DvProtocolFilter::Auto,
+            dv_dmr_slot: DmrSlotFilter::Auto,
+            dv_ams_analog_fallback: false,
+            dv_mute_encrypted: true,
         }
     }
 }
@@ -245,6 +270,7 @@ pub struct Demodulator {
     if_right: Vec<f32>,
     pub stereo_pilot_locked: bool,
     pub rds: RdsDecoder,
+    pub dv: DigitalVoiceDecoder,
 }
 
 impl Default for Demodulator {
@@ -267,6 +293,7 @@ impl Default for Demodulator {
             if_right: Vec::new(),
             stereo_pilot_locked: false,
             rds: RdsDecoder::default(),
+            dv: DigitalVoiceDecoder::default(),
         }
     }
 }
@@ -410,6 +437,41 @@ impl Demodulator {
                 for &z in &self.filtered_iq {
                     self.if_left.push(z.re.clamp(-1.0, 1.0));
                     self.if_right.push(z.im.clamp(-1.0, 1.0));
+                }
+            }
+            DemodMode::Dv => {
+                self.stereo_pilot_locked = false;
+                // Flat DC-coupled FM frequency discriminator in Hz (no de-emphasis before 4-FSK/GMSK slicer!)
+                let hz_per_rad = if_sample_rate / TAU;
+                let analog_fm_gain = 1.0 / 3_500.0;
+                self.lpf_sum.configure(if_sample_rate, 3_400.0);
+                self.deemph_l.configure(if_sample_rate, 300e-6);
+                let squelch_open = !self.squelch.is_muted();
+
+                for &z in &self.filtered_iq {
+                    let prod = z * self.prev_fm.conj();
+                    self.prev_fm = z;
+                    let disc_hz = prod.im.atan2(prod.re) * hz_per_rad;
+                    let analog_nfm = if cfg.dv_ams_analog_fallback {
+                        let a = self
+                            .deemph_l
+                            .process(self.lpf_sum.process(disc_hz * analog_fm_gain));
+                        (self.dc_block.process(a) * 0.65).tanh()
+                    } else {
+                        0.0
+                    };
+                    let voice = self.dv.process_if_sample(
+                        disc_hz,
+                        analog_nfm,
+                        if_sample_rate,
+                        cfg.dv_protocol,
+                        cfg.dv_dmr_slot,
+                        cfg.dv_ams_analog_fallback,
+                        cfg.dv_mute_encrypted,
+                        squelch_open,
+                    );
+                    self.if_left.push(voice);
+                    self.if_right.push(voice);
                 }
             }
         }

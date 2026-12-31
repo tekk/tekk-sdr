@@ -25,6 +25,7 @@ This document is structured intentionally for **both human contributors and auto
    - `src/dsp/` — Real-time DSP pipeline:
      - `demod.rs`, `filters.rs`, `agc.rs`, `spectrum.rs` — Channel DDC, FIR filtering, analog demodulation, stereo pilot PLL, FFT windowing & peak hold.
      - `rds.rs` — 57 kHz BPSK RDS synchronization, syndrome FEC, Group `0A/0B/2A/2B/3A/4A`, EBU G0 (`EN 50067`) + UTF-8 (`eRT`) + Central European (`CP1250` / `ISO-8859-2`) auto-disambiguation.
+     - `digital_voice/` — Multi-protocol 4-FSK/GMSK Digital Voice demodulator (`DMR`, `C4FM/YSF`, `D-STAR`, `P25 Phase 1`, `NXDN/dPMR`, `M17`) and clean-room `AMBE+2` / `AMBE` / `IMBE` / `Codec2` speech vocoders (`vocoder.rs`, `protocols.rs`, `mod.rs`).
      - `rtl433/` — Pure-Rust 250 kS/s OOK/2-FSK pulse slicer, `-A` pulse analyzer, and 18 Sub-GHz sensor protocol decoders.
    - `src/ui/` — SDR++ dark instrument panels: `top_bar.rs`, `sidebar.rs`, `spectrum.rs`, `waterfall.rs`, `ism_terminal.rs`, `debug_log_panel.rs`, `icons.rs`.
    - `src/freq_manager.rs` & `src/geo_presets.rs` — Location-aware bookmarks, ITU Region 1/2/3/Japan band plans, and verified local RF preset ingestion.

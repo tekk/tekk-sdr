@@ -1,5 +1,6 @@
 pub mod agc;
 pub mod demod;
+pub mod digital_voice;
 pub mod fft;
 pub mod filters;
 pub mod rds;

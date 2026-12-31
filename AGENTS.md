@@ -11,7 +11,7 @@ cargo test          # Must pass 100% (native unit + DSP + RDS + rtl_433 + softwa
 
 ## Non-Negotiable Rules
 
-1. **Pure Browser-Native Execution**: Core WebUSB/WebHID/WebAudio/WebSocket SDR drivers, DSP, WFM RDS, WAV recording, and `rtl_433` `ISM decode` must compile cleanly to `wasm32-unknown-unknown` and run in the browser without `server.py`.
+1. **Pure Browser-Native Execution**: Core WebUSB/WebHID/WebAudio/WebSocket SDR drivers, DSP, WFM RDS, Digital Voice (`DMR` / `C4FM` / `D-STAR` / `P25` / `NXDN` / `M17`), WAV recording, and `rtl_433` `ISM decode` must compile cleanly to `wasm32-unknown-unknown` and run in the browser without `server.py`.
 2. **WebUSB & Android OTG Safety**:
    - Call `webusb::io::request_device_sync_promise` synchronously inside the user-gesture frame (zero prior `await`).
    - Keep `autodetect::probe_usb_device_passive` strictly read-only (`EP0 IN` only) inside `js_webusb_begin_probe` / `js_webusb_end_probe`; never disturb an active stream owner.

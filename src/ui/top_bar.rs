@@ -138,8 +138,13 @@ pub fn show_top_bar(
                 }
 
                 if let Some(ps) = rds_ps.filter(|s| !s.trim().is_empty()) {
+                    let pill = if ps.starts_with("DV ") {
+                        ps.trim().to_string()
+                    } else {
+                        format!("RDS: {}", ps.trim())
+                    };
                     ui.label(
-                        egui::RichText::new(format!("RDS: {}", ps.trim()))
+                        egui::RichText::new(pill)
                             .font(FontId::new(10.5, FontFamily::Monospace))
                             .strong()
                             .color(theme::PLAY_GREEN),
@@ -266,6 +271,11 @@ pub fn show_top_bar(
 
         if let Some(ps) = rds_ps.filter(|s| !s.trim().is_empty()) {
             if ui.available_width() > 190.0 {
+                let pill = if ps.starts_with("DV ") {
+                    ps.trim().to_string()
+                } else {
+                    format!("RDS {}", ps.trim())
+                };
                 egui::Frame::new()
                     .fill(Color32::from_rgb(16, 32, 28))
                     .stroke(Stroke::new(1.0, theme::PLAY_GREEN))
@@ -273,7 +283,7 @@ pub fn show_top_bar(
                     .inner_margin(egui::Margin::symmetric(6, 2))
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new(format!("RDS {}", ps.trim()))
+                            egui::RichText::new(pill)
                                 .font(FontId::new(11.0, FontFamily::Monospace))
                                 .strong()
                                 .color(theme::PLAY_GREEN),

@@ -6,6 +6,7 @@ use crate::colormaps::ColorMap;
 use crate::debug_log::{self, DebugLogSettings};
 use crate::dsp::agc::AgcMode;
 use crate::dsp::demod::{DeemphasisMode, DemodConfig, DemodMode};
+use crate::dsp::digital_voice::{DmrSlotFilter, DvProtocolFilter, DvStatusSnapshot};
 use crate::dsp::fft::{FftWindow, SpectrumEngine};
 use crate::dsp::rds::{RdsCharset, RdsSnapshot};
 use crate::dsp::rtl433::IsmDecoderEngine;
@@ -67,6 +68,8 @@ pub struct SidebarActions {
     pub auto_range_fft: bool,
     pub clear_fft_peaks: bool,
     pub reset_rds: bool,
+    pub reset_dv: bool,
+    pub test_dv_burst: bool,
     pub close_mobile_drawer: bool,
     pub apply_bookmark: Option<FrequencyBookmark>,
     pub refresh_geo_frequencies: bool,
@@ -85,6 +88,7 @@ pub fn show_sidebar(
     demod_cfg: &mut DemodConfig,
     stereo_locked: bool,
     rds: &RdsSnapshot,
+    dv: &DvStatusSnapshot,
     squelch_power_db: f32,
     audio: &mut AudioOutputEngine,
     display: &mut DisplaySettings,
@@ -251,9 +255,14 @@ pub fn show_sidebar(
                     }
                 });
                 ui.columns(4, |cols| {
-                    for (idx, mode) in [DemodMode::Lsb, DemodMode::Cw, DemodMode::Raw]
-                        .into_iter()
-                        .enumerate()
+                    for (idx, mode) in [
+                        DemodMode::Lsb,
+                        DemodMode::Cw,
+                        DemodMode::Raw,
+                        DemodMode::Dv,
+                    ]
+                    .into_iter()
+                    .enumerate()
                     {
                         if cols[idx]
                             .selectable_label(demod_cfg.mode == mode, mode.label())
@@ -484,6 +493,223 @@ pub fn show_sidebar(
                                 .small()
                                 .color(theme::TEXT_MUTED),
                         );
+                    }
+                    DemodMode::Dv => {
+                        ui.horizontal(|ui| {
+                            ui.label("Protocol");
+                            egui::ComboBox::from_id_salt("dv_protocol_combo")
+                                .width((ui.available_width() - 4.0).max(110.0))
+                                .selected_text(demod_cfg.dv_protocol.label())
+                                .show_ui(ui, |ui| {
+                                    for p in DvProtocolFilter::ALL {
+                                        ui.selectable_value(&mut demod_cfg.dv_protocol, p, p.label());
+                                    }
+                                });
+                        });
+
+                        if matches!(
+                            demod_cfg.dv_protocol,
+                            DvProtocolFilter::Auto | DvProtocolFilter::Dmr
+                        ) {
+                            ui.horizontal(|ui| {
+                                ui.label("DMR Slot");
+                                for sf in DmrSlotFilter::ALL {
+                                    if ui
+                                        .selectable_label(demod_cfg.dv_dmr_slot == sf, sf.label())
+                                        .clicked()
+                                    {
+                                        demod_cfg.dv_dmr_slot = sf;
+                                    }
+                                }
+                            });
+                        }
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(
+                                &mut demod_cfg.dv_ams_analog_fallback,
+                                "AMS Analog FM",
+                            )
+                            .on_hover_text(
+                                "Automatic Mode Select: pass analog NFM voice when carrier is above squelch without digital sync",
+                            );
+                            ui.checkbox(&mut demod_cfg.dv_mute_encrypted, "Mute Encrypted")
+                                .on_hover_text(
+                                    "Automatically silence encrypted DMR / P25 / M17 streams while still displaying call metadata",
+                                );
+                        });
+
+                        ui.add_space(4.0);
+                        // Live Digital Voice (DMR / C4FM / D-STAR / P25 / NXDN / M17) Monitor Card
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(14, 18, 23))
+                            .stroke(Stroke::new(
+                                1.0,
+                                if dv.synced {
+                                    theme::PLAY_GREEN
+                                } else {
+                                    theme::BORDER_SUBTLE
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (dot_lbl, dot_col) = if dv.synced {
+                                        let b = if dv.mode_badge.is_empty() {
+                                            "DV LOCK"
+                                        } else {
+                                            dv.mode_badge.as_str()
+                                        };
+                                        (format!("● {b}"), theme::PLAY_GREEN)
+                                    } else {
+                                        (
+                                            format!("○ DV ({})", demod_cfg.dv_protocol.short_name()),
+                                            theme::TEXT_MUTED,
+                                        )
+                                    };
+                                    ui.label(RichText::new(dot_lbl).small().strong().color(dot_col));
+
+                                    if !dv.vocoder_badge.is_empty() {
+                                        ui.label(
+                                            RichText::new(&dv.vocoder_badge)
+                                                .small()
+                                                .monospace()
+                                                .color(theme::ACCENT_CYAN),
+                                        );
+                                    }
+                                    if dv.encrypted {
+                                        ui.label(
+                                            RichText::new("ENCRYPTED")
+                                                .small()
+                                                .strong()
+                                                .color(theme::STOP_RED),
+                                        );
+                                    }
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if (dv.voice_frames_decoded > 0
+                                                || !dv.recent_calls.is_empty())
+                                                && ui
+                                                    .small_button("CLR")
+                                                    .on_hover_text("Clear Digital Voice state & call log")
+                                                    .clicked()
+                                            {
+                                                actions.reset_dv = true;
+                                            }
+                                            if ui
+                                                .small_button("Test")
+                                                .on_hover_text(
+                                                    "Synthesize and decode a live 4-FSK / GMSK Digital Voice burst with audio",
+                                                )
+                                                .clicked()
+                                            {
+                                                actions.test_dv_burst = true;
+                                            }
+                                        },
+                                    );
+                                });
+
+                                let src_disp = if dv.source_label.is_empty() {
+                                    "--------"
+                                } else {
+                                    dv.source_label.as_str()
+                                };
+                                let dst_disp = if dv.target_label.is_empty() {
+                                    "--------"
+                                } else {
+                                    dv.target_label.as_str()
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("SRC:").small().color(theme::TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(src_disp)
+                                            .monospace()
+                                            .strong()
+                                            .color(if dv.source_label.is_empty() {
+                                                theme::TEXT_DIM_DIGIT
+                                            } else {
+                                                Color32::WHITE
+                                            }),
+                                    );
+                                    ui.label(RichText::new("->").small().color(theme::TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(dst_disp)
+                                            .monospace()
+                                            .strong()
+                                            .color(if dv.target_label.is_empty() {
+                                                theme::TEXT_DIM_DIGIT
+                                            } else {
+                                                theme::ACCENT_CYAN
+                                            }),
+                                    );
+                                });
+
+                                if !dv.channel_meta.is_empty() || dv.voice_frames_decoded > 0 {
+                                    let meta = if dv.channel_meta.is_empty() {
+                                        format!(
+                                            "Frames: {} · BER {:.1}% · AFC {:+.0} Hz",
+                                            dv.voice_frames_decoded,
+                                            dv.last_ber_percent,
+                                            dv.afc_offset_hz
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} · {} vf · BER {:.1}%",
+                                            dv.channel_meta,
+                                            dv.voice_frames_decoded,
+                                            dv.last_ber_percent
+                                        )
+                                    };
+                                    ui.label(
+                                        RichText::new(meta)
+                                            .small()
+                                            .monospace()
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                }
+
+                                if !dv.text_message.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("MSG: {}", dv.text_message))
+                                            .small()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                }
+
+                                if !dv.recent_calls.is_empty() {
+                                    ui.separator();
+                                    ui.label(
+                                        RichText::new("Recent Digital Voice Calls")
+                                            .small()
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("dv_recent_calls_scroll")
+                                        .max_height(88.0)
+                                        .show(ui, |ui| {
+                                            for c in dv.recent_calls.iter().take(10) {
+                                                let enc_tag = if c.encrypted { " [ENC]" } else { "" };
+                                                let line = format!(
+                                                    "{:<6} {} -> {}{} ({}f)",
+                                                    c.protocol.badge(),
+                                                    c.source,
+                                                    c.target,
+                                                    enc_tag,
+                                                    c.voice_frames
+                                                );
+                                                ui.label(
+                                                    RichText::new(line)
+                                                        .small()
+                                                        .monospace()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                            }
+                                        });
+                                }
+                            });
                     }
                 }
             });

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::dsp::demod::DemodMode;
 use crate::geo_presets::{build_localized_bookmarks, GeoLocationInfo};
 
-pub const CURRENT_PRESET_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_PRESET_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum BandPlanRegion {

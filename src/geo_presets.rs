@@ -463,12 +463,34 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
             } else {
                 rep.source.clone()
             };
+            let upper_m = mode_tag.to_ascii_uppercase();
+            let is_pure_dv = !upper_m.is_empty()
+                && !upper_m.split('/').any(|tok| tok.trim() == "FM")
+                && (upper_m.contains("DMR")
+                    || upper_m.contains("D-STAR")
+                    || upper_m.contains("DSTAR")
+                    || upper_m.contains("C4FM")
+                    || upper_m.contains("YSF")
+                    || upper_m.contains("P25")
+                    || upper_m.contains("NXDN")
+                    || upper_m.contains("DPMR")
+                    || upper_m.contains("M17")
+                    || upper_m == "DV");
+            let rep_bw = if upper_m.contains("NXDN") || upper_m.contains("DPMR") {
+                6_250.0
+            } else {
+                12_500.0
+            };
             let entry = bm_src(
                 label,
                 LIST_AMATEUR_RADIO,
                 rep.frequency_hz,
-                12_500.0,
-                DemodMode::Nfm,
+                rep_bw,
+                if is_pure_dv {
+                    DemodMode::Dv
+                } else {
+                    DemodMode::Nfm
+                },
                 src_lbl,
             );
             if top_repeaters.len() < 3 {
@@ -534,6 +556,7 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
             out.push(bm_src("4m SSB/CW Calling", LIST_AMATEUR_RADIO, 70_200_000, 2_800.0, DemodMode::Usb, "IARU R1 Bandplan"));
         }
         out.push(bm_src("2m FM Calling (R1)", LIST_AMATEUR_RADIO, 145_500_000, 12_500.0, DemodMode::Nfm, "IARU R1 Bandplan"));
+        out.push(bm_src("2m DV Calling (DMR/C4FM/D-STAR/M17)", LIST_AMATEUR_RADIO, 145_375_000, 12_500.0, DemodMode::Dv, "IARU R1 Bandplan"));
         out.push(bm_src("2m Simplex S21", LIST_AMATEUR_RADIO, 145_525_000, 12_500.0, DemodMode::Nfm, "IARU R1 Bandplan"));
         out.push(bm_src("2m Simplex S22", LIST_AMATEUR_RADIO, 145_550_000, 12_500.0, DemodMode::Nfm, "IARU R1 Bandplan"));
         out.push(bm_src("2m SSB Calling (R1)", LIST_AMATEUR_RADIO, 144_300_000, 2_800.0, DemodMode::Usb, "IARU R1 Bandplan"));
@@ -745,7 +768,8 @@ pub fn build_localized_bookmarks(geo: &GeoLocationInfo) -> Vec<FrequencyBookmark
         out.push(bm_src("PMR446 Ch 3", LIST_ISM_PMR, 446_031_250, 12_500.0, DemodMode::Nfm, "ECC/DEC/(15)05"));
         out.push(bm_src("PMR446 Ch 7", LIST_ISM_PMR, 446_081_250, 12_500.0, DemodMode::Nfm, "ECC/DEC/(15)05"));
         out.push(bm_src("PMR446 Ch 8", LIST_ISM_PMR, 446_093_750, 12_500.0, DemodMode::Nfm, "ECC/DEC/(15)05"));
-        out.push(bm_src("dPMR446 Ch 1", LIST_ISM_PMR, 446_103_125, 12_500.0, DemodMode::Nfm, "ECC/DEC/(15)05"));
+        out.push(bm_src("dPMR446 Ch 1", LIST_ISM_PMR, 446_103_125, 6_250.0, DemodMode::Dv, "ECC/DEC/(15)05"));
+        out.push(bm_src("DMR PMR446 Ch 1", LIST_ISM_PMR, 446_106_250, 12_500.0, DemodMode::Dv, "ECC/DEC/(15)05"));
         out.push(bm_src("ISM 433.92 MHz SRD", LIST_ISM_PMR, 433_920_000, 25_000.0, DemodMode::Am, "ERC/REC 70-03"));
         out.push(bm_src("LPD433 Ch 1", LIST_ISM_PMR, 433_075_000, 12_500.0, DemodMode::Nfm, "ERC/REC 70-03"));
         out.push(bm_src("LoRaWAN EU868 Ch 1", LIST_ISM_PMR, 868_100_000, 125_000.0, DemodMode::Raw, "ERC/REC 70-03"));

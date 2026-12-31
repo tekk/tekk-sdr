@@ -20,9 +20,26 @@
 - **SDR++ Dark Instrument Workflow:** 10-digit scroll-wheel / click VFO with automatic passband offset tuning, live SNR peak bar, interactive bookmark flags (with automatic overlap pop-down & click-to-apply), split high-rate FFT spectrum (`2048`–`16384` pt) + circular 60 fps WebGL2 waterfall (5 colormaps + Canvas 2D software fallback), and 8 collapsible modules (`Source`, `Radio`, `Audio`, `Display`, `Frequency Manager`, `Recorder`, `ISM decode`, `Debug Log`).
 - **Universal SDR Auto-Detection & Direct Browser Drivers (`WebUSB` / `WebHID` / `WebAudio`):**
   - Automatic USB/HID hotplug detection, passive read-only board/firmware/sample-rate probing, and per-model hardware presets across all receiver families.
+- **Pure-Rust Digital Voice (`DV`) Decoders & Speech Vocoders:** Real-time browser-native demodulation and live voice synthesis for **DMR** (Tier I/II 2-slot TDMA), **C4FM / YSF** (Yaesu System Fusion `DN` & `VW`), **D-STAR** (JARL `4800 bps` GMSK), **APCO P25 Phase 1**, **NXDN48 / NXDN96 & dPMR446**, and **M17** (`Codec2 3200`) — complete with parallel `Auto` protocol detection, clean-room `AMBE+2` / `AMBE` / `IMBE` / `Codec2` vocoders, digital sync squelch, Yaesu-style `AMS` analog FM fallback, automatic encrypted-stream muting, and live QSO callsign / Talkgroup history.
 - **Pure-Rust `rtl_433` Sub-GHz `ISM decode` Module:** Independent 250 kS/s OOK/2-FSK baseband decoder supporting 18 weather, thermo-hygrometer, TPMS, and remote sensor protocols with a detachable colored terminal (`KV` & `JSON`), `-A` pulse analyzer, and `.jsonl` export.
-- **Analog DSP, WFM Stereo RDS & AudioWorklet:** `WFM` (19 kHz stereo pilot PLL, 57 kHz IEC 62106 BPSK RDS decoder with EBU G0 / UTF-8 / Central European charset auto-detection, & 50/75 µs de-emphasis), `NFM`, `AM`, `USB`, `LSB`, `CW`, and `RAW` IQ, squelch, AGC, and client-side `Int16` / `Float32` WAV audio & baseband recording.
+- **Analog DSP, WFM Stereo RDS & AudioWorklet:** `WFM` (19 kHz stereo pilot PLL, 57 kHz IEC 62106 BPSK RDS decoder with EBU G0 / UTF-8 / Central European charset auto-detection, & 50/75 µs de-emphasis), `NFM`, `AM`, `USB`, `LSB`, `CW`, `DV`, and `RAW` IQ, squelch, AGC, and client-side `Int16` / `Float32` WAV audio & baseband recording.
 - **Location-Aware Frequency Manager:** Queries verified edge RF directories (`FMLIST / FM-DX`, `RepeaterBook`, `SZR hamradio.sk`, `HearHam`, OpenStreetMap + `OurAirports`, and `ITU/CEPT`) to populate local FM/DAB+ transmitters, nearby ICAO airport ATC channels, local 2m/70cm repeaters, satellites, radiosondes, and ISM bands.
+
+## Digital Voice (`DV`) Modes & Speech Vocoders
+
+Select **`DV`** in the **Radio** panel (or click any local `DMR` / `C4FM` / `D-STAR` / `dPMR` repeater bookmark in **Frequency Manager**) to listen to live decoded digital voice directly in the browser tab — compiled 100% to WebAssembly with zero `dsd` / `mbelib` / `codec2` C helpers or local daemons.
+
+- **Parallel `Auto` Sync Detection:** Leave Protocol on **`Auto`** to lock onto whichever digital standard transmits on the frequency, or pin a single protocol (`DMR`, `C4FM / YSF`, `D-STAR`, `P25`, `NXDN / dPMR`, `M17`).
+- **Digital Sync Squelch, `AMS` & Encrypted Mute:** Eliminates harsh 4-FSK/GMSK data noise while idle, optionally passes analog NFM voice on mixed-mode repeaters (**`AMS Analog FM`**), and automatically mutes encrypted commercial/public-safety traffic (**`Mute Encrypted`**) while still displaying unencrypted link metadata.
+
+| Mode / Standard | Air Interface | Pure-Rust Vocoder | Decoded Signalling & Live QSO Metadata |
+| --- | --- | --- | --- |
+| **DMR** *(Tier I / II)* | `4 800 sym/s` 4-FSK · 2-slot TDMA | `AMBE+2` (`3600x2450`) | `TS1` / `TS2` slot filter, `Color Code (0–15)`, `Source DMR ID`, `Talkgroup / Private ID`, BPTC `(196,96)` & Embedded LC |
+| **C4FM / YSF** *(System Fusion)* | `4 800 sym/s` 4-FSK (`DN` / `VW` / `VD1`) | `AMBE+2` & `IMBE` | `FICH` Golay/Viterbi mode (`VD1`, `DN`, `VW`), `DG-ID (00–99)` |
+| **D-STAR** *(JARL DV)* | `4 800 bps` GMSK (`BT = 0.5`) | `AMBE` (`3600x2400`) | Radio Header (`MY`, `UR`, `RPT1`, `RPT2`), mid-QSO Voice Superframe Sync & 20-char Slow-Data text message |
+| **APCO P25** *(Phase 1)* | `4 800 sym/s` C4FM | `IMBE` (`7200x4400`) | `NAC` (`12-bit`), `DUID` (`HDU`, `LDU1`, `LDU2`, `TDU`, `TSBK`) |
+| **NXDN / dPMR** | `2 400 / 4 800 sym/s` 4-FSK (`6.25 / 12.5 kHz`) | `AMBE+2` (`3600x2450`) | `NXDN48`, `NXDN96` & `dPMR446` sync, `LICH` & `RAN (0–63)` |
+| **M17** *(Open Ham DV)* | `4 800 sym/s` 4-FSK | `Codec2` (`3200 / 1600`) | `LSF` + `Stream` Viterbi, Base-40 `SRC` / `DST` callsigns & `CAN (0–15)` |
 
 ## Supported Devices
 
