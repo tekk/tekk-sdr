@@ -1,6 +1,6 @@
 [package]
 name = "tekksdr"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 description = "SDR++-inspired WebAssembly Software Defined Radio client in pure Rust (WebUSB + Network SDRs)"
 homepage = "https://sdr.om7tek.com"
