@@ -16,6 +16,11 @@ pub struct TopBarState {
     pub direct_input_open: bool,
     pub direct_input_text: String,
     pub snr_peak_db: f32,
+    pub vfo_wheel_digit: Option<usize>,
+    pub vfo_wheel_accum: f32,
+    pub vfo_last_wheel_event_time: f64,
+    pub vfo_last_wheel_step_time: f64,
+    pub vfo_last_wheel_dir: i32,
 }
 
 impl Default for TopBarState {
@@ -24,6 +29,11 @@ impl Default for TopBarState {
             direct_input_open: false,
             direct_input_text: String::new(),
             snr_peak_db: 0.0,
+            vfo_wheel_digit: None,
+            vfo_wheel_accum: 0.0,
+            vfo_last_wheel_event_time: f64::NEG_INFINITY,
+            vfo_last_wheel_step_time: f64::NEG_INFINITY,
+            vfo_last_wheel_dir: 0,
         }
     }
 }
@@ -97,7 +107,7 @@ pub fn show_top_bar(
                     actions.new_vfo_freq_hz = Some(vfo_freq_hz.saturating_sub(step));
                 }
 
-                if let Some(updated) = render_ten_digit_vfo(ui, vfo_freq_hz, true, btn_h) {
+                if let Some(updated) = render_ten_digit_vfo(ui, state, vfo_freq_hz, true, btn_h) {
                     actions.new_vfo_freq_hz = Some(updated.clamp(10_000, 6_000_000_000));
                 }
 
@@ -226,7 +236,7 @@ pub fn show_top_bar(
         }
 
         // 3. Authentic SDR++ 10-Digit Interactive Rolling Frequency Widget
-        if let Some(updated_freq) = render_ten_digit_vfo(ui, vfo_freq_hz, is_mobile, btn_h) {
+        if let Some(updated_freq) = render_ten_digit_vfo(ui, state, vfo_freq_hz, is_mobile, btn_h) {
             actions.new_vfo_freq_hz = Some(updated_freq.clamp(10_000, 6_000_000_000));
         }
 
@@ -391,8 +401,93 @@ fn handle_direct_freq_popup(
     }
 }
 
+/// Consumes raw `Event::MouseWheel` events for a single hovered VFO digit so one physical
+/// mouse wheel notch ALWAYS changes the digit by at most `±1` (never multiplied across
+/// `egui`'s multi-frame `smooth_scroll_delta` decay or OS multi-line scroll multipliers).
+fn consume_vfo_digit_wheel_step(ui: &mut Ui, state: &mut TopBarState, digit_idx: usize) -> i32 {
+    const DISCRETE_WHEEL_MIN_POINTS: f32 = 12.0;
+    const TRACKPAD_STEP_POINTS: f32 = 24.0;
+    const HIGH_RES_BURST_COALESCE_SEC: f64 = 0.042;
+
+    let (now, total_y, has_wheel_ev, is_discrete_notch) = ui.input(|i| {
+        let mut sum_y = 0.0f32;
+        let mut found = false;
+        let mut discrete = false;
+        for ev in &i.events {
+            if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                if delta.y.abs() > f32::EPSILON {
+                    found = true;
+                    sum_y += delta.y;
+                    match unit {
+                        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+                            discrete = true;
+                        }
+                        egui::MouseWheelUnit::Point => {
+                            if delta.y.abs() >= DISCRETE_WHEEL_MIN_POINTS {
+                                discrete = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (i.time, sum_y, found, discrete)
+    });
+
+    // Suppress egui's multi-frame exponential smooth_scroll_delta while hovering a VFO digit
+    ui.input_mut(|i| {
+        i.smooth_scroll_delta = egui::Vec2::ZERO;
+    });
+
+    if !has_wheel_ev || total_y.abs() <= f32::EPSILON {
+        if now - state.vfo_last_wheel_event_time > 0.25 {
+            state.vfo_wheel_accum = 0.0;
+        }
+        return 0;
+    }
+
+    if state.vfo_wheel_digit != Some(digit_idx) || (now - state.vfo_last_wheel_event_time) > 0.30 {
+        state.vfo_wheel_digit = Some(digit_idx);
+        state.vfo_wheel_accum = 0.0;
+    }
+    state.vfo_last_wheel_event_time = now;
+
+    if is_discrete_notch {
+        let dir = if total_y > 0.0 { 1 } else { -1 };
+        let dt_since_step = now - state.vfo_last_wheel_step_time;
+        // Coalesce sub-detent bursts emitted within <42 ms by high-resolution mouse wheels
+        if dir == state.vfo_last_wheel_dir && (0.0..HIGH_RES_BURST_COALESCE_SEC).contains(&dt_since_step)
+        {
+            state.vfo_wheel_accum = 0.0;
+            return 0;
+        }
+        state.vfo_wheel_accum = 0.0;
+        state.vfo_last_wheel_step_time = now;
+        state.vfo_last_wheel_dir = dir;
+        return dir;
+    }
+
+    // Fine trackpad pixel scrolling: accumulate gently and step by ±1 per threshold
+    if state.vfo_wheel_accum != 0.0 && state.vfo_wheel_accum.signum() != total_y.signum() {
+        state.vfo_wheel_accum = total_y;
+    } else {
+        state.vfo_wheel_accum += total_y;
+    }
+
+    if state.vfo_wheel_accum.abs() >= TRACKPAD_STEP_POINTS {
+        let dir = if state.vfo_wheel_accum > 0.0 { 1 } else { -1 };
+        state.vfo_wheel_accum = 0.0;
+        state.vfo_last_wheel_step_time = now;
+        state.vfo_last_wheel_dir = dir;
+        dir
+    } else {
+        0
+    }
+}
+
 fn render_ten_digit_vfo(
     ui: &mut Ui,
+    state: &mut TopBarState,
     freq_hz: u64,
     compact: bool,
     total_h: f32,
@@ -456,10 +551,10 @@ fn render_ten_digit_vfo(
             );
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
 
-            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll_y > 1.5 {
+            let wheel_step = consume_vfo_digit_wheel_step(ui, state, idx);
+            if wheel_step > 0 {
                 new_freq = Some(freq_hz.saturating_add(step));
-            } else if scroll_y < -1.5 {
+            } else if wheel_step < 0 {
                 new_freq = Some(freq_hz.saturating_sub(step));
             }
         }
@@ -607,4 +702,187 @@ pub fn parse_flexible_freq(raw: &str) -> Option<u64> {
         return None;
     }
     Some((val * mult).round() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_mouse_wheel_notch_steps_vfo_digit_by_exact_one() {
+        let ctx = egui::Context::default();
+        let mut state = TopBarState::default();
+        let mut sidebar_open = true;
+        let mut freq_hz: u64 = 105_965_000;
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let mut run_bar = |ctx: &egui::Context,
+                           state: &mut TopBarState,
+                           freq: u64,
+                           time: f64,
+                           events: Vec<egui::Event>|
+         -> Option<u64> {
+            let mut res = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    res = egui::Panel::top("sdrpp_top_toolbar")
+                        .exact_size(46.0)
+                        .show(ui, |ui| {
+                            show_top_bar(
+                                ui,
+                                state,
+                                &mut sidebar_open,
+                                false,
+                                false,
+                                freq,
+                                100_000,
+                                0.0,
+                                "USB: RTL-SDR",
+                                2_400_000,
+                                0.0,
+                                false,
+                                false,
+                                false,
+                                None,
+                            )
+                        })
+                        .inner
+                        .new_vfo_freq_hz;
+                },
+            );
+            out.textures_delta.clear();
+            res
+        };
+
+        let mut t = 1.0f64;
+        let _ = run_bar(&ctx, &mut state, freq_hz, t, vec![]);
+
+        // Find exact x coordinate that steps the 1 MHz digit ('5' in 0.105.965.000, step = 1_000_000)
+        let mut target_pos = None;
+        for probe_x in (90..320).step_by(4) {
+            let p = egui::pos2(probe_x as f32, 23.0);
+            let mut probe_state = TopBarState::default();
+            t += 0.1;
+            let _ = run_bar(
+                &ctx,
+                &mut probe_state,
+                105_965_000,
+                t,
+                vec![egui::Event::PointerMoved(p)],
+            );
+            t += 0.1;
+            let probe_res = run_bar(
+                &ctx,
+                &mut probe_state,
+                105_965_000,
+                t,
+                vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 120.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+            if probe_res == Some(106_965_000) {
+                target_pos = Some(p);
+                break;
+            }
+        }
+        let target_pos = target_pos.expect("located 1 MHz VFO digit rect");
+
+        // Prime hover on target_pos
+        t += 0.5;
+        let _ = run_bar(
+            &ctx,
+            &mut state,
+            freq_hz,
+            t,
+            vec![egui::Event::PointerMoved(target_pos)],
+        );
+        let t_base = t + 1.0;
+
+        // 1) Fire ONE standard 120 px mouse wheel notch UP, followed by 10 animation frames of egui decay:
+        //    Frequency must change by EXACTLY +1_000_000 Hz (105.965 -> 106.965 MHz), never multiple digits!
+        for frame in 0..10 {
+            let mut events = vec![egui::Event::PointerMoved(target_pos)];
+            if frame == 0 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 120.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+            }
+            if let Some(f) =
+                run_bar(&ctx, &mut state, freq_hz, t_base + frame as f64 * 0.016, events)
+            {
+                freq_hz = f;
+            }
+        }
+        assert_eq!(
+            freq_hz, 106_965_000,
+            "one 120px wheel notch must increment digit by exact 1 (not multiple frames)"
+        );
+
+        // 2) Fire ONE Firefox-style 3-line wheel notch DOWN -> must decrement by exact 1 (106.965 -> 105.965 MHz)
+        if let Some(f) = run_bar(
+            &ctx,
+            &mut state,
+            freq_hz,
+            t_base + 0.5,
+            vec![
+                egui::Event::PointerMoved(target_pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -3.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+        ) {
+            freq_hz = f;
+        }
+        assert_eq!(
+            freq_hz, 105_965_000,
+            "one 3-line wheel notch down must decrement digit by exact 1"
+        );
+
+        // 3) High-resolution mouse splitting 1 physical detent into three 40px events within 22 ms -> exact +1!
+        for dt in [0.0, 0.010, 0.022] {
+            if let Some(f) = run_bar(
+                &ctx,
+                &mut state,
+                freq_hz,
+                t_base + 1.0 + dt,
+                vec![
+                    egui::Event::PointerMoved(target_pos),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 40.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            ) {
+                freq_hz = f;
+            }
+        }
+        assert_eq!(
+            freq_hz, 106_965_000,
+            "high-res sub-detent burst within 22ms must coalesce into exact +1 digit"
+        );
+    }
 }
