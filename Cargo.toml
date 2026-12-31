@@ -3,6 +3,8 @@ name = "tekksdr"
 version = "0.2.6"
 edition = "2021"
 description = "SDR++-inspired WebAssembly Software Defined Radio client in pure Rust (WebUSB + Network SDRs)"
+homepage = "https://sdr.om7tek.com"
+repository = "https://github.com/tekk/tekk-sdr"
 license = "MIT"
 
 [lib]
