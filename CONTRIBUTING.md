@@ -9,7 +9,7 @@ This document is structured intentionally for **both human contributors and auto
 ## 1. Core Architectural Invariants
 
 1. **Zero-Daemon Browser-First Execution (`wasm32-unknown-unknown`)**:
-   - All core SDR drivers (`WebUSB`, `WebHID`, `WebAudio` Stereo IQ, `WebSocket` IQ), FFT/waterfall rendering, analog demodulators (`WFM`, `NFM`, `AM`, `USB`, `LSB`, `CW`, `RAW`), IEC 62106 `RDS`, WAV recording, and pure-Rust `rtl_433` Sub-GHz `ISM decode` run **100% client-side inside the browser tab** with zero native helper daemon.
+   - All core SDR drivers (`WebUSB`, `WebHID`, `WebAudio` Stereo IQ, `WebSocket` IQ), FFT/waterfall rendering, analog demodulators (`WFM`, `NFM`, `AM`, `USB`, `LSB`, `CW`, `RAW`), IEC 62106 `RDS`, VHF/UHF Digital Voice (`DV`), 24-mode `HF Digital` (`WSJT-X`, `PSK`, `FreeDV RADE v1/v2`, `VARA`), WAV recording, and pure-Rust `rtl_433` Sub-GHz `ISM decode` run **100% client-side inside the browser tab** with zero native helper daemon.
    - `server.py` is strictly an **optional** local HTTP dev server + LAN gateway for legacy raw-TCP (`rtl_tcp`, SpyServer, IIOD, SoapyRemote) and Ettus/ANTSDR `libuhd` bridges. Never make browser operation depend on `server.py`.
    - `site/_worker.js` is the Cloudflare Pages edge worker powering `/api/rf-context` and `/api/repeaters`. Keep `/api/rf-context` behavior in sync between `site/_worker.js` and `server.py`.
 
@@ -26,8 +26,9 @@ This document is structured intentionally for **both human contributors and auto
      - `demod.rs`, `filters.rs`, `agc.rs`, `spectrum.rs` — Channel DDC, FIR filtering, analog demodulation, stereo pilot PLL, FFT windowing & peak hold.
      - `rds.rs` — 57 kHz BPSK RDS synchronization, syndrome FEC, Group `0A/0B/2A/2B/3A/4A`, EBU G0 (`EN 50067`) + UTF-8 (`eRT`) + Central European (`CP1250` / `ISO-8859-2`) auto-disambiguation.
      - `digital_voice/` — Multi-protocol 4-FSK/GMSK Digital Voice demodulator (`DMR`, `C4FM/YSF`, `D-STAR`, `P25 Phase 1`, `NXDN/dPMR`, `M17`) and clean-room `AMBE+2` / `AMBE` / `IMBE` / `Codec2` speech vocoders (`vocoder.rs`, `protocols.rs`, `mod.rs`).
+     - `hf_digital/` — 24-mode HF Digital suite (`wsjtx_msg.rs`, `wsjtx_fec.rs`, `wsjtx_modes.rs` for all 13 WSJT-X modes; `varicode_psk.rs` for `BPSK31–250` & `QPSK31–125`; `rade.rs` for FreeDV `RADE v1` & `RADE v2` OFDM + `48 kHz` speech synthesis; `vara.rs` for clean-room `VARA HF / FM` OFDM monitoring; `mod.rs` engine).
      - `rtl433/` — Pure-Rust 250 kS/s OOK/2-FSK pulse slicer, `-A` pulse analyzer, and 18 Sub-GHz sensor protocol decoders.
-   - `src/ui/` — SDR++ dark instrument panels: `top_bar.rs`, `sidebar.rs`, `spectrum.rs`, `waterfall.rs`, `ism_terminal.rs`, `debug_log_panel.rs`, `icons.rs`.
+   - `src/ui/` — SDR++ dark instrument panels: `top_bar.rs`, `sidebar.rs`, `spectrum.rs`, `waterfall.rs`, `hf_digital_panel.rs`, `ism_terminal.rs`, `debug_log_panel.rs`, `icons.rs`.
    - `src/freq_manager.rs` & `src/geo_presets.rs` — Location-aware bookmarks, ITU Region 1/2/3/Japan band plans, and verified local RF preset ingestion.
 
 ---

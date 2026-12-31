@@ -4,17 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TekkSDR: browser-native SDR in Rust &amp; WebAssembly</title>
-<meta name="description" content="TekkSDR is a Software-Defined Radio console modelled after SDR++ that runs directly in your browser with Rust, WebAssembly, WebGL2, WebUSB, Digital Voice (DMR, C4FM, D-STAR, P25, NXDN, M17), RDS, and pure-Rust rtl_433 ISM decoding.">
+<meta name="description" content="TekkSDR is a Software-Defined Radio console modelled after SDR++ that runs directly in your browser with Rust, WebAssembly, WebGL2, WebUSB, HF Digital modes (all 13 WSJT-X modes including FT8/FT4/WSPR, PSK31-250, FreeDV RADE v1/v2 voice, VARA), Digital Voice (DMR, C4FM, D-STAR, P25, NXDN, M17), RDS, and pure-Rust rtl_433 ISM decoding.">
 <meta name="theme-color" content="#07080a">
 <link rel="canonical" href="https://sdr.om7tek.com/">
 <meta property="og:title" content="TekkSDR">
-<meta property="og:description" content="SDR++-style Software-Defined Radio in a browser tab. Written from scratch in Rust &amp; WebAssembly with direct WebUSB SDR drivers, Digital Voice (DMR, C4FM, D-STAR, P25, NXDN, M17), WFM RDS, and pure-Rust rtl_433 ISM decoding.">
+<meta property="og:description" content="SDR++-style Software-Defined Radio in a browser tab. Written from scratch in Rust &amp; WebAssembly with direct WebUSB SDR drivers, 24 HF Digital modes (WSJT-X FT8/FT4/WSPR, PSK, FreeDV RADE v1 &amp; v2, VARA), VHF/UHF Digital Voice (DMR, C4FM, D-STAR, P25, NXDN, M17), WFM RDS, and pure-Rust rtl_433 ISM decoding.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://sdr.om7tek.com/">
 <meta property="og:site_name" content="TekkSDR">
 <meta property="og:image" content="https://sdr.om7tek.com/img/share.png">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"TekkSDR","softwareVersion":"0.3.0","description":"Browser-native Software-Defined Radio receiver written in Rust, WebAssembly, WebGL2, WebUSB, and WebAudio with DMR/D-STAR/C4FM/P25/NXDN/M17 Digital Voice decoding, RDS, and pure-Rust rtl_433 ISM decoding.","url":"https://sdr.om7tek.com/","installUrl":"https://sdr.om7tek.com/demo/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web Browser (Chrome, Edge, Chromium, Brave)","isAccessibleForFree":true,"author":{"@type":"Person","name":"OM7TEK","url":"https://om7tek.com"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"TekkSDR","softwareVersion":"0.4.0","description":"Browser-native Software-Defined Radio receiver written in Rust, WebAssembly, WebGL2, WebUSB, and WebAudio with 24 HF Digital modes (all 13 WSJT-X modes, PSK31-250/QPSK, FreeDV RADE v1 & v2 voice, VARA HF/FM), DMR/D-STAR/C4FM/P25/NXDN/M17 Digital Voice decoding, RDS, and pure-Rust rtl_433 ISM decoding.","url":"https://sdr.om7tek.com/","installUrl":"https://sdr.om7tek.com/demo/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web Browser (Chrome, Edge, Chromium, Brave)","isAccessibleForFree":true,"author":{"@type":"Person","name":"OM7TEK","url":"https://om7tek.com"}}</script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -44,6 +44,7 @@
     <nav aria-label="Main">
       <ul>
         <li><a href="#features">Features</a></li>
+        <li><a href="#hf-digital">HF Digital</a></li>
         <li><a href="#dv">Digital Voice</a></li>
         <li><a href="#ism">ISM Decode</a></li>
         <li><a href="#location">Frequencies</a></li>
@@ -109,9 +110,9 @@
 
     <section class="chapter" data-ch="demod">
       <img class="ch-poster" src="/img/ch-wfm-banska-bystrica.webp?v=3" alt="" width="600" height="480" loading="lazy">
-      <p class="kicker">Analog, RDS &amp; Digital Voice</p>
-      <h2>Stereo WFM RDS, plus live DMR, D-STAR, C4FM &amp; M17 voice</h2>
-      <p>Roll the wheel over any digit of the 10-digit VFO, drag the passband skirt on the FFT, and listen through a 48 kHz <code>AudioWorklet</code> sink. Includes 19 kHz pilot-locked stereo WFM with multi-charset RDS, NFM, AM, USB, LSB, CW, raw IQ, and a built-in <b>DV</b> mode that decodes and synthesizes live <b>DMR</b>, <b>C4FM / YSF</b>, <b>D-STAR</b>, <b>P25</b>, <b>NXDN / dPMR</b>, and <b>M17</b> voice.</p>
+      <p class="kicker">Analog, HF Digital &amp; Digital Voice</p>
+      <h2>FT8, WSJT-X, PSK, FreeDV RADE v2, VARA, RDS &amp; VHF/UHF DV</h2>
+      <p>Roll the wheel over any digit of the 10-digit VFO, drag the passband skirt on the FFT, and listen through a 48 kHz <code>AudioWorklet</code> sink. Decode all 13 <b>WSJT-X</b> modes (<code>FT8</code>, <code>FT4</code>, <code>WSPR</code>, <code>JT65</code>, <code>Q65</code>, <code>MSK144</code>, <code>FST4</code>, <code>SuperFox</code>&hellip;), <b>BPSK / QPSK</b> Varicode, <b>FreeDV RADE v1 &amp; v2</b> HF voice, <b>VARA HF / FM</b>, stereo WFM RDS, and VHF/UHF <b>DMR / C4FM / D-STAR / P25 / NXDN / M17</b> voice.</p>
     </section>
 
     <section class="chapter" data-ch="geo">
@@ -141,24 +142,24 @@
       <span>10 direct USB SDR drivers (WebUSB / WebHID) &amp; native browser WebSocket IQ</span>
     </div>
     <div class="figure">
-      <b>6 DV + 18 ISM</b>
-      <span>Pure-Rust DMR, C4FM, D-STAR, P25, NXDN &amp; M17 voice vocoders + 18 <code>rtl_433</code> decoders</span>
+      <b>24 HF + 6 DV</b>
+      <span>All 13 WSJT-X modes, PSK31&ndash;250/QPSK, FreeDV RADE v1/v2, VARA + 6 VHF/UHF DV vocoders</span>
     </div>
     <div class="figure">
-      <b>8 modules</b>
-      <span>Source, Radio, Audio, Display, Frequency Manager, Recorder, ISM decode &amp; Debug Log</span>
+      <b>9 modules</b>
+      <span>Source, Radio, Audio, Display, Frequency Manager, Recorder, HF Digital, ISM decode &amp; Debug Log</span>
     </div>
   </section>
 
   <section class="feature" id="features">
     <div class="prose">
       <p class="kicker">Interface &amp; DSP</p>
-      <h2>Eight modules, unified monochrome iconography</h2>
-      <p>TekkSDR preserves the classic SDR++ Dark Dear ImGui layout with crisp vector-painted monochrome sidebar controls: a 10-digit rolling VFO, live SNR meter, split FFT spectrum and circular GPU waterfall on the right, and eight collapsible modules on the left.</p>
+      <h2>Nine modules, unified monochrome iconography</h2>
+      <p>TekkSDR preserves the classic SDR++ Dark Dear ImGui layout with crisp vector-painted monochrome sidebar controls: a 10-digit rolling VFO, live SNR meter, split FFT spectrum and circular GPU waterfall on the right, and nine collapsible modules on the left.</p>
       <ul>
         <li><b>Interactive 10-digit VFO:</b> hover any digit and <kbd>Scroll</kbd> or <kbd>Left-Click</kbd> to step up, <kbd>Right-Click</kbd> to step down, or open the monochrome keypad popup for direct frequency entry (<code>101.5M</code>, <code>433.92M</code>, <code>7074k</code>).</li>
         <li><b>GPU spectrum &amp; waterfall:</b> 2048 to 16384-point Blackman-Harris / Hann / Hamming / Flat-Top FFT up to 120 fps, zoom up to 32x, DC spike removal, peak hold, and 5 colormaps (Classic SDR++, Turbo, Viridis, Inferno, Plasma).</li>
-        <li><b>Analog &amp; Digital Voice (<code>DV</code>):</b> WFM with 19 kHz pilot PLL stereo and 57 kHz BPSK RDS (<code>EBU G0/G1</code>, <code>UTF-8</code>, <code>CP1250</code>, <code>ISO-8859-2</code> auto-detection), NFM, AM, USB, LSB, CW, plus browser-native <b>DV</b> speech synthesis for DMR, Yaesu C4FM, D-STAR, P25 Phase 1, NXDN/dPMR, and M17.</li>
+        <li><b>HF Digital, Analog &amp; Digital Voice (<code>DV</code>):</b> built-in <b>HF Digital</b> Band Activity decoder for all 13 WSJT-X modes, BPSK/QPSK, FreeDV RADE v1/v2 voice, and VARA; WFM with 19 kHz pilot PLL stereo and 57 kHz BPSK RDS (<code>EBU G0/G1</code>, <code>UTF-8</code>, <code>CP1250</code>, <code>ISO-8859-2</code> auto-detection), NFM, AM, USB, LSB, CW, plus VHF/UHF <b>DV</b> speech synthesis for DMR, Yaesu C4FM, D-STAR, P25 Phase 1, NXDN/dPMR, and M17.</li>
         <li><b>WAV Recorder &amp; Debug Log:</b> record <code>Int16</code> / <code>Float32</code> audio or baseband IQ WAV files, and pop out the structured <b>Debug Log</b> console to trace WebUSB vendor control transfers and export one-click <code>.log</code> diagnostic reports.</li>
       </ul>
     </div>
@@ -167,6 +168,76 @@
         <img src="/img/ch-wfm-banska-bystrica.webp?v=3" alt="TekkSDR streaming live FM broadcast spectrum and waterfall with stereo WFM and 57 kHz RDS decoded" width="1200" height="960" loading="lazy">
         <figcaption>Live 2.40 MS/s FM Broadcast reception with 19 kHz Stereo PLL, 57 kHz RDS decoding, monochrome vector controls, and Classic SDR++ waterfall.</figcaption>
       </figure>
+    </div>
+  </section>
+
+  <section class="section" id="hf-digital">
+    <div class="prose">
+      <p class="kicker">HF Digital Modes (24 Modes)</p>
+      <h2>FT8, FT4, full WSJT-X suite, PSK, FreeDV RADE v1 &amp; v2 voice, and VARA</h2>
+      <p>Open the <b>HF Digital</b> module (or pop out its floating <b>Band Activity</b> window) to decode weak-signal HF/6m/EME modes, conversational Varicode QSOs, OFDM data links, and next-generation FreeDV <b>RADE v1 &amp; v2</b> HF digital voice directly in WebAssembly &mdash; with one-click verified IARU dial presets, zero virtual audio cables, and standard <code>ALL.TXT</code> / <code>.jsonl</code> export.</p>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Family / Mode</th>
+            <th>Air Interface</th>
+            <th>Pure-Rust FEC / Vocoder</th>
+            <th>Decoded Activity, Telemetry &amp; Audio</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="em">FT8 &amp; FT4 (WSJT-X)</td>
+            <td><span class="badge">8-GFSK / 4-GFSK</span></td>
+            <td><code>(174,91)</code> LDPC + CRC-14</td>
+            <td>Multi-signal 3 kHz passband decode (<code>15 s</code> FT8 &amp; <code>7.5 s</code> FT4), Costas sync, 77-bit QSOs, green <code>CQ</code> highlights, <code>SNR</code>, <code>DT</code> &amp; <code>AF Hz</code></td>
+          </tr>
+          <tr>
+            <td class="em">WSPR (WSJT-X)</td>
+            <td><span class="badge">4-FSK 1.46 Bd</span></td>
+            <td><code>K=32, r=1/2</code> Fano + 162-bit intl</td>
+            <td><code>120 s</code> ultra-narrow <code>6 Hz</code> propagation beacon decoding (50-bit callsign, Maidenhead grid &amp; <code>dBm</code> TX power)</td>
+          </tr>
+          <tr>
+            <td class="em">JT65, JT9, JT4 &amp; Q65</td>
+            <td><span class="badge">65/9/4-FSK</span></td>
+            <td><code>GF(64)</code> RS <code>(63,12/15)</code> &amp; Fano</td>
+            <td>HF, 6m, ionoscatter, tropo &amp; EME weak-signal decoding with Berlekamp-Massey/Forney Reed-Solomon &amp; sequential Fano FEC</td>
+          </tr>
+          <tr>
+            <td class="em">MSK144, FST4 &amp; FST4W</td>
+            <td><span class="badge">2kBd MSK / 4-GFSK</span></td>
+            <td><code>(128,80)</code> &amp; <code>(240,101/74)</code> LDPC</td>
+            <td><code>72 ms</code> VHF meteor-scatter ping scanner (<code>MSK144</code>) plus <code>2200m / 630m / 160m</code> LF/MF QSO &amp; beacon modes (<code>FST4</code> / <code>FST4W</code>)</td>
+          </tr>
+          <tr>
+            <td class="em">SuperFox, Echo &amp; FreqCal</td>
+            <td><span class="badge">128-FSK / Coherent</span></td>
+            <td><code>GF(128)</code> RS <code>(127,50)</code> &amp; Phasor</td>
+            <td>WSJT-X 2.7+ multi-slot DXpedition <code>SuperFox</code> (+ <code>verified</code> badge), EME Lunar Doppler/spread (<code>Echo</code>) &amp; sub-0.01 Hz <code>ppm</code> cal (<code>FreqCal</code>)</td>
+          </tr>
+          <tr>
+            <td class="em">BPSK &amp; QPSK (31&ndash;250)</td>
+            <td><span class="badge">DBPSK / DQPSK</span></td>
+            <td>ITU-R M.2034 Varicode + <code>K=5</code> Viterbi</td>
+            <td><code>BPSK31/63/125/250</code> &amp; <code>QPSK31/63/125</code> with Costas loop AFC, Gardiner symbol timing, and live character-by-character RX QSO text pane</td>
+          </tr>
+          <tr>
+            <td class="em">FreeDV RADE v2 &amp; v1</td>
+            <td><span class="badge ok">14/30-carr OFDM</span></td>
+            <td>Autoencoder latent + <code>48 kHz</code> Voice</td>
+            <td><b>RADE v2</b> (<code>820 Hz</code> pilotless 14-carrier, <code>~3.5 dB</code> PAPR) &amp; <b>RADE v1</b> (<code>1 500 Hz</code> 30-carrier pilot) with live WebAudio speech, <code>EOO</code> callsign &amp; SSB fallback</td>
+          </tr>
+          <tr>
+            <td class="em">VARA HF &amp; VARA FM</td>
+            <td><span class="badge net">37.5 / 42 Bd OFDM</span></td>
+            <td>Clean-room OFDM PHY + 24-bit hash</td>
+            <td><code>500 / 2300 / 2750 Hz</code> HF &amp; <code>Narrow / Wide</code> FM link monitor: target callsign-hash matcher, <code>ACK/NAK</code>, <code>SL1&ndash;SL15</code> bitrate &amp; <code>[WL2K-...]</code> banners</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </section>
 
@@ -445,11 +516,12 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
       </a>
       <p>Browser-native Software-Defined Radio written in Rust &amp; WebAssembly by <a href="https://om7tek.com">OM7TEK</a>. UI &amp; workflow inspired by SDR++; landing page layout adapted from the Ferrite design system.</p>
       <div class="fine">
-        <p>Copyright 2026 Peter Javorsk&yacute; (OM7TEK) &middot; TekkSDR v0.3.0 &middot; PolyForm Noncommercial 1.0.0 (commercial license via <a href="mailto:tekk.sk@gmail.com">OM7TEK</a>)</p>
+        <p>Copyright 2026 Peter Javorsk&yacute; (OM7TEK) &middot; TekkSDR v0.4.0 &middot; PolyForm Noncommercial 1.0.0 (commercial license via <a href="mailto:tekk.sk@gmail.com">OM7TEK</a>)</p>
       </div>
     </div>
     <ul class="foot-links">
       <li><a href="/demo/">Live Demo</a>: launch TekkSDR WebAssembly receiver</li>
+      <li><a href="#hf-digital">HF Digital</a>: WSJT-X (FT8/FT4/WSPR&hellip;), PSK, FreeDV RADE v1/v2 &amp; VARA</li>
       <li><a href="#dv">Digital Voice</a>: live DMR, C4FM, D-STAR, P25, NXDN &amp; M17 decoding</li>
       <li><a href="#hardware">Supported devices</a>: WebUSB, WebHID &amp; network SDR matrix</li>
       <li><a href="#ism">ISM Decode</a>: pure-Rust <code>rtl_433</code> OOK/FSK decoder</li>

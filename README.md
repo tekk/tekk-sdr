@@ -17,9 +17,10 @@
 
 ## Highlights
 
-- **SDR++ Dark Instrument Workflow:** 10-digit scroll-wheel / click VFO with automatic passband offset tuning, live SNR peak bar, interactive bookmark flags (with automatic overlap pop-down & click-to-apply), split high-rate FFT spectrum (`2048`–`16384` pt) + circular 60 fps WebGL2 waterfall (5 colormaps + Canvas 2D software fallback), and 8 collapsible modules (`Source`, `Radio`, `Audio`, `Display`, `Frequency Manager`, `Recorder`, `ISM decode`, `Debug Log`).
+- **SDR++ Dark Instrument Workflow:** 10-digit scroll-wheel / click VFO with automatic passband offset tuning, live SNR peak bar, interactive bookmark flags (with automatic overlap pop-down & click-to-apply), split high-rate FFT spectrum (`2048`–`16384` pt) + circular 60 fps WebGL2 waterfall (5 colormaps + Canvas 2D software fallback), and 9 collapsible modules (`Source`, `Radio`, `Audio`, `Display`, `Frequency Manager`, `Recorder`, `HF Digital`, `ISM decode`, `Debug Log`).
 - **Universal SDR Auto-Detection & Direct Browser Drivers (`WebUSB` / `WebHID` / `WebAudio`):**
   - Automatic USB/HID hotplug detection, passive read-only board/firmware/sample-rate probing, and per-model hardware presets across all receiver families.
+- **Pure-Rust `HF Digital` Suite (24 Modes — WSJT-X, PSK, FreeDV RADE v1/v2 & VARA):** Browser-native demodulation across **all 13 WSJT-X modes** (`FT8`, `FT4`, `WSPR`, `JT65`, `JT9`, `JT4`, `Q65`, `MSK144`, `FST4`, `FST4W`, `SuperFox`, `Echo`, `FreqCal`), **7 PSK conversational modes** (`BPSK31/63/125/250` & `QPSK31/63/125` with ITU-R M.2034 Varicode & Viterbi FEC), **FreeDV `RADE v1` & `RADE v2` HF digital voice** (with live `48 kHz` WebAudio speech synthesis & `EOO` callsign decode), and **`VARA HF` / `VARA FM`** OFDM link & speed-level (`SL1–SL15`) monitoring — complete with one-click IARU band presets, detachable colored WSJT-X `Band Activity` terminal, and `ALL.TXT` / `.jsonl` export.
 - **Pure-Rust Digital Voice (`DV`) Decoders & Speech Vocoders:** Real-time browser-native demodulation and live voice synthesis for **DMR** (Tier I/II 2-slot TDMA), **C4FM / YSF** (Yaesu System Fusion `DN` & `VW`), **D-STAR** (JARL `4800 bps` GMSK), **APCO P25 Phase 1**, **NXDN48 / NXDN96 & dPMR446**, and **M17** (`Codec2 3200`) — complete with parallel `Auto` protocol detection, clean-room `AMBE+2` / `AMBE` / `IMBE` / `Codec2` vocoders, digital sync squelch, Yaesu-style `AMS` analog FM fallback, automatic encrypted-stream muting, and live QSO callsign / Talkgroup history.
 - **Pure-Rust `rtl_433` Sub-GHz `ISM decode` Module:** Independent 250 kS/s OOK/2-FSK baseband decoder supporting 18 weather, thermo-hygrometer, TPMS, and remote sensor protocols with a detachable colored terminal (`KV` & `JSON`), `-A` pulse analyzer, and `.jsonl` export.
 - **Analog DSP, WFM Stereo RDS & AudioWorklet:** `WFM` (19 kHz stereo pilot PLL, 57 kHz IEC 62106 BPSK RDS decoder with EBU G0 / UTF-8 / Central European charset auto-detection, & 50/75 µs de-emphasis), `NFM`, `AM`, `USB`, `LSB`, `CW`, `DV`, and `RAW` IQ, squelch, AGC, and client-side `Int16` / `Float32` WAV audio & baseband recording.
@@ -40,6 +41,28 @@ Select **`DV`** in the **Radio** panel (or click any local `DMR` / `C4FM` / `D-S
 | **APCO P25** *(Phase 1)* | `4 800 sym/s` C4FM | `IMBE` (`7200x4400`) | `NAC` (`12-bit`), `DUID` (`HDU`, `LDU1`, `LDU2`, `TDU`, `TSBK`) |
 | **NXDN / dPMR** | `2 400 / 4 800 sym/s` 4-FSK (`6.25 / 12.5 kHz`) | `AMBE+2` (`3600x2450`) | `NXDN48`, `NXDN96` & `dPMR446` sync, `LICH` & `RAN (0–63)` |
 | **M17** *(Open Ham DV)* | `4 800 sym/s` 4-FSK | `Codec2` (`3200 / 1600`) | `LSF` + `Stream` Viterbi, Base-40 `SRC` / `DST` callsigns & `CAN (0–15)` |
+
+## HF Digital Modes (`WSJT-X`, `PSK`, `FreeDV RADE v1/v2` & `VARA`)
+
+Open the **`HF Digital`** module in the left sidebar (or pop out its floating **`Band Activity`** terminal window) to decode 24 HF/6m/VHF weak-signal, conversational, OFDM data, and HF digital voice modes directly from the demodulated `USB` / `LSB` / `NFM` passband in WebAssembly — with zero external `WSJT-X`, `fldigi`, `FreeDV`, or `VARA.exe` soundcard piping.
+
+- **One-Click Verified IARU Dial Presets:** Click any band button (`2200m`, `630m`, `160m`, `80m`, `40m`, `30m`, `20m`, `17m`, `15m`, `10m`, `6m`, `2m`, `70cm`) to switch `USB`/`LSB`/`NFM` passband width, tune the VFO to the official IARU / FreeDV / WSPR / Winlink dial frequency, and start decoding immediately.
+- **Detachable Colored `Band Activity` Terminal & Export:** Highlights `CQ` calls in WSJT-X green and `RR73` / `73` confirmations in cyan, supports live callsign/grid filtering, switches between standard `ALL.TXT (WSJT-X)` and `JSON (-F json)` views, and downloads `.txt` / `.jsonl` logs.
+- **Live `48 kHz` FreeDV `RADE v1` & `RADE v2` Voice Synthesis:** When `RADE v2` (`820 Hz` 14-carrier pilotless OFDM) or `RADE v1` (`1 500 Hz` 30-carrier pilot OFDM) is selected with **`Listen RADE Voice`**, TekkSDR mutes raw OFDM modem buzz, decodes `EOO` callsigns, and routes synthesized `48 kHz` speech directly to WebAudio (with optional **`SSB Fallback`**).
+
+| Family / Mode | Air Interface & Timing | Pure-Rust FEC / Vocoder | Decoded Output & Telemetry |
+| --- | --- | --- | --- |
+| **FT8 & FT4** *(WSJT-X)* | `15 s` 8-GFSK (`6.25 Bd`) · `7.5 s` 4-GFSK (`20.83 Bd`) | `(174, 91)` Sum-Product LDPC + `0x2757` CRC-14 | Multi-signal `3 kHz` passband decode, `77-bit` standard/nonstandard/free-text QSOs, `SNR`, `DT`, `AF Hz` |
+| **WSPR** *(WSJT-X)* | `120 s` 4-FSK (`1.4648 Bd`, `6 Hz` BW) | `K=32, r=1/2` Fano Sequential + 162-bit bit-reversal | `50-bit` propagation beacon (`Callsign`, `4-char Grid`, `dBm` power) |
+| **JT65, JT9 & JT4** *(WSJT-X)* | `60 s` 65-FSK / 9-FSK / 4-FSK (HF & EME) | `GF(64)` `(63,12)` Reed-Solomon & `K=32` Fano | `72-bit` HF & EME weak-signal QSOs (`Callsigns`, `Grid`, `Report`, `RRR`/`RO`/`73`) |
+| **Q65** *(WSJT-X)* | `15–300 s` 65-FSK (EME / Ionoscatter / Tropo) | `GF(64)` `(63,15)` Reed-Solomon + CRC-13 | `77-bit` WSJT-X payload over 63 data + 22 sync tones |
+| **MSK144** *(WSJT-X)* | `2 000 Bd` MSK (`72 ms` meteor-scatter pings) | `(128, 80)` LDPC + CRC-13 | Continuous high-speed meteor ping scanner (`1000 / 2000 Hz` tones) |
+| **FST4 & FST4W** *(WSJT-X)* | `15–1800 s` 4-GFSK (`2200m / 630m / 160m` LF/MF) | `(240, 101)` & `(240, 74)` LDPC + CRC-24 | `77-bit` LF/MF QSOs (`FST4`) & `50-bit` LF/MF beacons (`FST4W`) |
+| **SuperFox** *(WSJT-X 2.7+)* | `15 s` 128-FSK (`1 512 Hz` constant-envelope DX) | `GF(128)` `(127,50)` Reed-Solomon | Up to 4 simultaneous `77-bit` Hound QSO slots + DXpedition `verified` signature badge |
+| **Echo & FreqCal** *(WSJT-X)* | Coherent `1 500 Hz` EME & calibration carriers | Split-window coherent phase estimator | Lunar EME Doppler offset, libration spread & `2500 Hz` SNR (`Echo`); sub-`0.01 Hz` & `ppm` error (`FreqCal`) |
+| **BPSK & QPSK** *(`31/63/125/250`)* | `31.25 / 62.5 / 125 / 250 Bd` DBPSK & DQPSK | ITU-R M.2034 G3PLX Varicode + `K=5` Viterbi (QPSK) | Costas AFC + Gardiner timing lock & live streaming conversational RX text |
+| **FreeDV RADE v2 & v1** | `820 Hz` 14-carr pilotless (`v2`) · `1 500 Hz` 30-carr pilot (`v1`) | ML/autoencoder latent decoder + `48 kHz` speech synth | Live WebAudio voice playback, blind CP timing/CFO/PAPR telemetry & `EOO` callsign |
+| **VARA HF & VARA FM** | `500/2300/2750 Hz` `37.5 Bd` OFDM · `Narrow/Wide` `42 Bd` OFDM | Clean-room OFDM PHY + 24-bit callsign hash | `Connect Request` target callsign matcher, `ACK/NAK`, `SL1–SL15` (`BPSK`–`32-QAM`) bitrate & `[WL2K-...]` banners |
 
 ## Supported Devices
 

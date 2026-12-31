@@ -3,6 +3,7 @@ pub mod demod;
 pub mod digital_voice;
 pub mod fft;
 pub mod filters;
+pub mod hf_digital;
 pub mod rds;
 pub mod rtl433;
 
@@ -20,6 +21,7 @@ const MAX_FFT_HISTORY: usize = 65_536;
 pub struct DspPipeline {
     pub spectrum: SpectrumEngine,
     pub demod: Demodulator,
+    pub hf_digi: hf_digital::HfDigitalEngine,
     pub ism: rtl433::IsmDecoderEngine,
     nco: Nco,
     decimator: ComplexFirDecimator,
@@ -38,6 +40,7 @@ impl Default for DspPipeline {
         Self {
             spectrum: SpectrumEngine::new(8192, FftWindow::BlackmanHarris),
             demod: Demodulator::default(),
+            hf_digi: hf_digital::HfDigitalEngine::default(),
             ism: rtl433::IsmDecoderEngine::default(),
             nco: Nco::new(0.0, 2_400_000.0),
             decimator: ComplexFirDecimator::new(2_400_000.0, 240_000.0),
@@ -130,6 +133,17 @@ impl DspPipeline {
             &mut self.audio_left,
             &mut self.audio_right,
         );
+
+        // 4b. HF Digital Modes (WSJT-X 13 modes, PSK31–250/QPSK, FreeDV RADE v1/v2 voice synthesis, VARA HF/FM)
+        if self.hf_digi.running {
+            self.hf_digi.process_demod_audio(
+                &mut self.audio_left,
+                &mut self.audio_right,
+                audio_sample_rate,
+                vfo_freq_hz,
+                &crate::hardware::js_bridge::js_iso_local_time,
+            );
+        }
 
         // 5. Audio WAV recorder tap (records pre-master-volume demodulated stereo)
         recorder.push_audio_stereo(

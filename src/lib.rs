@@ -229,6 +229,38 @@ impl WebHandle {
     }
 
     #[wasm_bindgen]
+    pub fn start_hf_digital(&self) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::StartHfDigital);
+    }
+
+    #[wasm_bindgen]
+    pub fn stop_hf_digital(&self) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::StopHfDigital);
+    }
+
+    #[wasm_bindgen]
+    pub fn set_hf_digital_detached(&self, detached: bool) {
+        app::enqueue_external_cmd(app::ExternalControlCmd::SetHfDigitalDetached(detached));
+    }
+
+    #[wasm_bindgen]
+    pub fn select_hf_digital_mode(&self, mode_key: &str) {
+        if let Some(m) = dsp::hf_digital::HfDigiMode::from_key(mode_key) {
+            app::enqueue_external_cmd(app::ExternalControlCmd::SelectHfDigitalMode(m));
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn inject_hf_digital_test(&self, mode_key: &str) {
+        let maybe_m = if mode_key.trim().is_empty() {
+            None
+        } else {
+            dsp::hf_digital::HfDigiMode::from_key(mode_key)
+        };
+        app::enqueue_external_cmd(app::ExternalControlCmd::InjectHfDigitalSelfTest(maybe_m));
+    }
+
+    #[wasm_bindgen]
     pub fn select_demod_mode(&self, mode_key: &str) {
         use dsp::demod::DemodMode;
         let m = match mode_key.to_ascii_lowercase().as_str() {

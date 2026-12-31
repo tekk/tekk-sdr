@@ -8,7 +8,7 @@
 //     * Aviation & Reverse Geo: Bundled OurAirports global VHF index (/assets/ourairports-vhf.tsv, 237 countries)
 //   - /api/repeaters & /demo/api/repeaters: Backward-compatible nearby repeater endpoint
 
-const USER_AGENT = "TekkSDR/0.3.0 (+https://sdr.om7tek.com)";
+const USER_AGENT = "TekkSDR/0.4.0 (+https://sdr.om7tek.com)";
 const HEARHAM_URL = "https://hearham.com/api/repeaters/v1";
 const SZR_REPEATERS_URL = "https://hamradio.sk/prevadzka/om-prevadzace/";
 const FMDX_API_BASE = "https://maps.fmdx.org/api/";

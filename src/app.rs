@@ -8,6 +8,7 @@ use web_time::Instant;
 use crate::audio::{AudioOutputEngine, AudioSettings};
 use crate::debug_log::{self, DebugLogSettings};
 use crate::dsp::demod::DemodConfig;
+use crate::dsp::hf_digital::{HfDigiMode, HfDigiOutputFormat, HfDigiSettings};
 use crate::dsp::rtl433::IsmDecodeSettings;
 use crate::dsp::DspPipeline;
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
@@ -16,6 +17,7 @@ use crate::hardware::{js_bridge, HardwareController, SourceKind, SourceSettings}
 use crate::recorder::{RecordMode, WavRecorder};
 use crate::theme;
 use crate::ui::debug_log_panel::{show_detached_debug_log_window, DebugLogUiActions};
+use crate::ui::hf_digital_panel::{show_detached_hf_digital_window, HfDigiUiActions};
 use crate::ui::ism_terminal::{show_detached_ism_terminal_window, IsmUiActions};
 use crate::ui::sidebar::{show_sidebar, SidebarCollapseState};
 use crate::ui::spectrum::{show_spectrum, DisplaySettings, SpectrumInteractionState};
@@ -56,6 +58,12 @@ pub struct TelemetrySnapshot {
     pub detected_location: String,
     pub verified_sources: String,
     pub bookmark_count: usize,
+    pub hf_digi_running: bool,
+    pub hf_digi_detached: bool,
+    pub hf_digi_mode: String,
+    pub hf_digi_spots_decoded: u64,
+    pub hf_digi_last_spot: String,
+    pub rade_synced: bool,
     pub ism_running: bool,
     pub ism_detached: bool,
     pub ism_packets_decoded: u64,
@@ -70,6 +78,11 @@ pub enum ExternalControlCmd {
     TuneVfo(u64),
     Start,
     Stop,
+    StartHfDigital,
+    StopHfDigital,
+    SetHfDigitalDetached(bool),
+    SelectHfDigitalMode(HfDigiMode),
+    InjectHfDigitalSelfTest(Option<HfDigiMode>),
     StartIsmDecode,
     StopIsmDecode,
     SetIsmDetached(bool),
@@ -117,6 +130,8 @@ struct PersistedState {
     display: DisplaySettings,
     freq_mgr: FrequencyManagerState,
     #[serde(default)]
+    hf_digi: HfDigiSettings,
+    #[serde(default)]
     ism: IsmDecodeSettings,
     #[serde(default)]
     debug_log: DebugLogSettings,
@@ -134,6 +149,7 @@ impl Default for PersistedState {
             audio: AudioSettings::default(),
             display: DisplaySettings::default(),
             freq_mgr: FrequencyManagerState::default(),
+            hf_digi: HfDigiSettings::default(),
             ism: IsmDecodeSettings::default(),
             debug_log: DebugLogSettings::default(),
         }
@@ -195,6 +211,7 @@ impl TekkSdrApp {
 
         let mut dsp = DspPipeline::default();
         dsp.iq_invert = persisted.source.iq_invert;
+        dsp.hf_digi.settings = persisted.hf_digi;
         dsp.ism.settings = persisted.ism;
 
         let now = Instant::now();
@@ -308,6 +325,7 @@ impl TekkSdrApp {
             audio: self.audio.settings.clone(),
             display: self.display_cfg.clone(),
             freq_mgr: self.freq_mgr.clone(),
+            hf_digi: self.dsp.hf_digi.settings.clone(),
             ism: self.dsp.ism.settings.clone(),
             debug_log: self.debug_log_cfg.clone(),
         };
@@ -481,6 +499,68 @@ impl TekkSdrApp {
             pos += ratio;
         }
         self.audio.flush_to_browser();
+    }
+
+    fn run_hf_digi_self_test_with_audio(&mut self) {
+        let ts = js_bridge::js_iso_local_time();
+        let pcm_48k = self.dsp.hf_digi.run_self_test(self.vfo_freq_hz, &ts);
+        if pcm_48k.is_empty() || !self.dsp.hf_digi.settings.listen_rade_voice {
+            return;
+        }
+        self.audio.ensure_started();
+        self.recorder
+            .push_audio_stereo(&pcm_48k, &pcm_48k, false);
+        let gain = if self.audio.settings.muted {
+            0.0
+        } else {
+            self.audio.settings.volume.clamp(0.0, 1.5)
+        };
+        let audio_sr = self.audio.sample_rate().clamp(8_000.0, 192_000.0);
+        let ratio = (48_000.0 / audio_sr) as f64;
+        let q = self.audio.queue_mut();
+        let mut pos = 0.0f64;
+        while (pos as usize) < pcm_48k.len() {
+            let s = pcm_48k[pos as usize] * gain;
+            q.push_back(s);
+            q.push_back(s);
+            pos += ratio;
+        }
+        self.audio.flush_to_browser();
+    }
+
+    fn apply_hf_digi_ui_actions(&mut self, act: HfDigiUiActions) {
+        if let Some((hz, dmode, bw)) = act.tune_preset {
+            self.demod_cfg.mode = dmode;
+            self.demod_cfg.bandwidth_hz = bw;
+            self.demod_cfg.snap_interval_hz = dmode.default_snap_hz();
+            self.tune_vfo(hz);
+            self.dsp.hf_digi.set_running(true);
+        }
+        if act.toggle_hf_digi {
+            let next = !self.dsp.hf_digi.running;
+            self.dsp.hf_digi.set_running(next);
+        }
+        if act.run_self_test {
+            self.run_hf_digi_self_test_with_audio();
+        }
+        if act.export_spots {
+            let (default_name, body) = self.dsp.hf_digi.export_text();
+            if !body.is_empty() {
+                let tag = js_bridge::js_timestamp_tag();
+                let (fname, mime) = match self.dsp.hf_digi.settings.output_format {
+                    HfDigiOutputFormat::WsjtxColored => (
+                        format!("tekksdr_wsjtx_ALL_{tag}.txt"),
+                        "text/plain;charset=utf-8",
+                    ),
+                    HfDigiOutputFormat::JsonLines => (
+                        format!("tekksdr_hf_digital_{tag}.jsonl"),
+                        "application/x-ndjson",
+                    ),
+                };
+                let _ = default_name;
+                js_bridge::js_download_file(&fname, mime, body.as_bytes());
+            }
+        }
     }
 
     fn apply_ism_ui_actions(&mut self, act: IsmUiActions) {
@@ -676,6 +756,24 @@ impl TekkSdrApp {
                         self.hardware.stop();
                     }
                 }
+                ExternalControlCmd::StartHfDigital => {
+                    self.dsp.hf_digi.set_running(true);
+                }
+                ExternalControlCmd::StopHfDigital => {
+                    self.dsp.hf_digi.set_running(false);
+                }
+                ExternalControlCmd::SetHfDigitalDetached(detached) => {
+                    self.dsp.hf_digi.settings.terminal_detached = detached;
+                }
+                ExternalControlCmd::SelectHfDigitalMode(m) => {
+                    self.dsp.hf_digi.settings.mode = m;
+                }
+                ExternalControlCmd::InjectHfDigitalSelfTest(maybe_m) => {
+                    if let Some(m) = maybe_m {
+                        self.dsp.hf_digi.settings.mode = m;
+                    }
+                    self.run_hf_digi_self_test_with_audio();
+                }
                 ExternalControlCmd::StartIsmDecode => {
                     self.dsp.ism.start(self.vfo_freq_hz);
                 }
@@ -831,6 +929,12 @@ impl TekkSdrApp {
                 detected_location: self.freq_mgr.detected_location.clone(),
                 verified_sources: self.freq_mgr.verified_sources_summary.clone(),
                 bookmark_count: self.freq_mgr.bookmarks.len(),
+                hf_digi_running: self.dsp.hf_digi.running,
+                hf_digi_detached: self.dsp.hf_digi.settings.terminal_detached,
+                hf_digi_mode: self.dsp.hf_digi.settings.mode.badge().to_string(),
+                hf_digi_spots_decoded: self.dsp.hf_digi.total_decoded,
+                hf_digi_last_spot: self.dsp.hf_digi.last_spot_summary.clone(),
+                rade_synced: self.dsp.hf_digi.rade.telemetry.synced,
                 ism_running: self.dsp.ism.running,
                 ism_detached: self.dsp.ism.settings.terminal_detached,
                 ism_packets_decoded: self.dsp.ism.packets_decoded,
@@ -914,7 +1018,7 @@ impl TekkSdrApp {
                     .compact_pill()
                     .map(|p| format!("DV {p}"))
             } else {
-                None
+                self.dsp.hf_digi.compact_top_pill()
             };
         let live_rds_ps = live_pill_owned.as_deref();
 
@@ -1144,6 +1248,7 @@ impl TekkSdrApp {
                     &mut self.display_cfg,
                     &mut self.freq_mgr,
                     &mut self.recorder,
+                    &mut self.dsp.hf_digi,
                     &mut self.dsp.ism,
                     &mut self.debug_log_cfg,
                     self.vfo_freq_hz,
@@ -1214,6 +1319,7 @@ impl TekkSdrApp {
             if act.stop_recording {
                 self.stop_and_download_recording();
             }
+            self.apply_hf_digi_ui_actions(act.hf_digi);
             self.apply_ism_ui_actions(act.ism);
             self.apply_debug_log_actions(&ctx, act.debug_log);
         }
@@ -1338,6 +1444,9 @@ impl TekkSdrApp {
                     }
                 }
             });
+
+        let detached_hf_act = show_detached_hf_digital_window(&ctx, &mut self.dsp.hf_digi);
+        self.apply_hf_digi_ui_actions(detached_hf_act);
 
         let detached_ism_act = show_detached_ism_terminal_window(
             &ctx,
@@ -1542,5 +1651,53 @@ mod tests {
             app.show_ui(ui);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn hf_digital_module_renders_docked_detached_and_queues_rade_voice_audio() {
+        let ctx = egui::Context::default();
+        let mut app = TekkSdrApp::new_with_storage(&ctx, None);
+        app.demod_cfg.mode = crate::dsp::demod::DemodMode::Usb;
+        app.demod_cfg.bandwidth_hz = 3_000.0;
+        app.vfo_freq_hz = 14_074_000;
+
+        // 1. FT8 multi-station passband decode
+        app.dsp.hf_digi.settings.mode = HfDigiMode::Ft8;
+        app.run_hf_digi_self_test_with_audio();
+        assert!(app.dsp.hf_digi.total_decoded >= 3);
+
+        // 2. BPSK31 conversational Varicode decode
+        app.dsp.hf_digi.settings.mode = HfDigiMode::Bpsk31;
+        app.run_hf_digi_self_test_with_audio();
+        assert!(app.dsp.hf_digi.psk_primary.live_text.contains("OM7TEK"));
+
+        // 3. FreeDV RADE v2 voice decode & WebAudio queue output
+        app.dsp.hf_digi.settings.mode = HfDigiMode::RadeV2;
+        app.run_hf_digi_self_test_with_audio();
+        assert!(app.dsp.hf_digi.rade.telemetry.synced);
+        assert_eq!(app.dsp.hf_digi.rade.telemetry.eoo_callsign, "OM7TEK");
+
+        // 4. Render both docked sidebar and detached Band Activity floating window
+        let mut raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1366.0, 900.0),
+            )),
+            time: Some(0.3),
+            ..Default::default()
+        };
+        let mut out1 = ctx.run_ui(raw_input.clone(), |ui| {
+            app.step_logic(ui.ctx());
+            app.show_ui(ui);
+        });
+        out1.textures_delta.clear();
+
+        app.dsp.hf_digi.settings.terminal_detached = true;
+        raw_input.time = Some(0.4);
+        let mut out2 = ctx.run_ui(raw_input, |ui| {
+            app.step_logic(ui.ctx());
+            app.show_ui(ui);
+        });
+        out2.textures_delta.clear();
     }
 }

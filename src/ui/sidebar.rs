@@ -8,6 +8,7 @@ use crate::dsp::agc::AgcMode;
 use crate::dsp::demod::{DeemphasisMode, DemodConfig, DemodMode};
 use crate::dsp::digital_voice::{DmrSlotFilter, DvProtocolFilter, DvStatusSnapshot};
 use crate::dsp::fft::{FftWindow, SpectrumEngine};
+use crate::dsp::hf_digital::HfDigitalEngine;
 use crate::dsp::rds::{RdsCharset, RdsSnapshot};
 use crate::dsp::rtl433::IsmDecoderEngine;
 use crate::freq_manager::{FrequencyBookmark, FrequencyManagerState};
@@ -23,6 +24,7 @@ use crate::hardware::{HardwareController, SourceKind, SourceSettings};
 use crate::recorder::{RecordMode, WavRecorder, WavSampleFormat};
 use crate::theme::{self, sdrpp_module_section};
 use crate::ui::debug_log_panel::{show_debug_log_sidebar_section, DebugLogUiActions};
+use crate::ui::hf_digital_panel::{render_hf_digital_sidebar_section, HfDigiUiActions};
 use crate::ui::icons::{self, IconGlyph};
 use crate::ui::ism_terminal::{show_ism_sidebar_section, IsmUiActions};
 use crate::ui::spectrum::DisplaySettings;
@@ -31,8 +33,8 @@ fn default_true_open() -> bool {
     true
 }
 
-/// Fixed 8-module open/closed collapse state in default SDR++ module order:
-/// 1. Source, 2. Radio, 3. Audio, 4. Display, 5. Frequency Manager, 6. Recorder, 7. ISM decode, 8. Debug Log.
+/// Fixed 9-module open/closed collapse state in default SDR++ module order:
+/// 1. Source, 2. Radio, 3. Audio, 4. Display, 5. Frequency Manager, 6. Recorder, 7. HF Digital, 8. ISM decode, 9. Debug Log.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SidebarCollapseState {
     pub source_open: bool,
@@ -41,6 +43,8 @@ pub struct SidebarCollapseState {
     pub display_open: bool,
     pub freq_mgr_open: bool,
     pub recorder_open: bool,
+    #[serde(default = "default_true_open")]
+    pub hf_digital_open: bool,
     #[serde(default = "default_true_open")]
     pub ism_decode_open: bool,
     #[serde(default = "default_true_open")]
@@ -56,6 +60,7 @@ impl Default for SidebarCollapseState {
             display_open: true,
             freq_mgr_open: true,
             recorder_open: true,
+            hf_digital_open: true,
             ism_decode_open: true,
             debug_log_open: true,
         }
@@ -75,6 +80,7 @@ pub struct SidebarActions {
     pub refresh_geo_frequencies: bool,
     pub start_recording: bool,
     pub stop_recording: bool,
+    pub hf_digi: HfDigiUiActions,
     pub ism: IsmUiActions,
     pub debug_log: DebugLogUiActions,
 }
@@ -94,6 +100,7 @@ pub fn show_sidebar(
     display: &mut DisplaySettings,
     freq_mgr: &mut FrequencyManagerState,
     recorder: &mut WavRecorder,
+    hf_digi: &mut HfDigitalEngine,
     ism: &mut IsmDecoderEngine,
     debug_log_cfg: &mut DebugLogSettings,
     vfo_freq_hz: u64,
@@ -1290,7 +1297,21 @@ pub fn show_sidebar(
             );
 
             // ================================================================
-            // 7. ISM DECODE (Pure-Rust rtl_433 OOK/FSK Sub-GHz Decoder)
+            // 7. HF DIGITAL (WSJT-X 13 Modes, PSK31–250/QPSK, FreeDV RADE v1/v2, VARA HF/FM)
+            // ================================================================
+            sdrpp_module_section(
+                ui,
+                "mod_hf_digital",
+                "HF Digital",
+                &mut collapse.hf_digital_open,
+                |ui| {
+                    let hf_act = render_hf_digital_sidebar_section(ui, hf_digi);
+                    actions.hf_digi.merge(hf_act);
+                },
+            );
+
+            // ================================================================
+            // 8. ISM DECODE (Pure-Rust rtl_433 OOK/FSK Sub-GHz Decoder)
             // ================================================================
             sdrpp_module_section(
                 ui,
@@ -1305,7 +1326,7 @@ pub fn show_sidebar(
             );
 
             // ================================================================
-            // 8. DEBUG LOG (Structured WebUSB / Network / DSP Diagnostic Console)
+            // 9. DEBUG LOG (Structured WebUSB / Network / DSP Diagnostic Console)
             // ================================================================
             let (_, _, err_cnt) = debug_log::counts();
             let dbg_title = if err_cnt > 0 {

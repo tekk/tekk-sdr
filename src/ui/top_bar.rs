@@ -138,11 +138,7 @@ pub fn show_top_bar(
                 }
 
                 if let Some(ps) = rds_ps.filter(|s| !s.trim().is_empty()) {
-                    let pill = if ps.starts_with("DV ") {
-                        ps.trim().to_string()
-                    } else {
-                        format!("RDS: {}", ps.trim())
-                    };
+                    let pill = format_live_top_pill(ps, true);
                     ui.label(
                         egui::RichText::new(pill)
                             .font(FontId::new(10.5, FontFamily::Monospace))
@@ -272,11 +268,7 @@ pub fn show_top_bar(
         if let Some(ps) = rds_ps.filter(|s| !s.trim().is_empty()) {
             let avail = ui.available_width();
             if avail > 210.0 {
-                let raw_pill = if ps.starts_with("DV ") {
-                    ps.trim().to_string()
-                } else {
-                    format!("RDS {}", ps.trim())
-                };
+                let raw_pill = format_live_top_pill(ps, false);
                 // Reserve ~175 px on the right for `● IDLE | TekkSDR` so the pill never collides
                 let max_chars = (((avail - 185.0).max(64.0)) / 7.0) as usize;
                 let pill = if raw_pill.chars().count() > max_chars && max_chars > 6 {
@@ -379,6 +371,22 @@ pub fn show_top_bar(
     });
 
     actions
+}
+
+fn format_live_top_pill(raw: &str, colon_for_rds: bool) -> String {
+    let t = raw.trim();
+    const PREFIXED_BADGES: &[&str] = &[
+        "RDS ", "DV ", "HF ", "FT8 ", "FT4 ", "WSPR ", "JT65 ", "JT9 ", "JT4 ", "Q65 ",
+        "MSK144 ", "FST4 ", "FST4W ", "SFOX ", "ECHO ", "FCAL ", "PSK31 ", "PSK63 ", "PSK125 ",
+        "PSK250 ", "QPSK31 ", "QPSK63 ", "QPSK125 ", "RADEv1 ", "RADEv2 ", "VARA",
+    ];
+    if PREFIXED_BADGES.iter().any(|p| t.starts_with(p)) {
+        t.to_string()
+    } else if colon_for_rds {
+        format!("RDS: {t}")
+    } else {
+        format!("RDS {t}")
+    }
 }
 
 fn handle_direct_freq_popup(

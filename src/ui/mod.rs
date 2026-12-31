@@ -1,4 +1,5 @@
 pub mod debug_log_panel;
+pub mod hf_digital_panel;
 pub mod icons;
 pub mod ism_terminal;
 pub mod sidebar;
