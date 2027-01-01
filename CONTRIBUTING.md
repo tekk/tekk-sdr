@@ -115,6 +115,6 @@ If a user asks you (an AI assistant) to fix a bug or add support for an SDR in T
 
 ## 6. License & Contributor Grant
 
-TekkSDR is dual-licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** for noncommercial use and a separate commercial license from **Peter Javorský (`OM7TEK`)** for any commercial use.
+TekkSDR is dual-licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** for noncommercial use and a separate commercial license from **OM7TEK** for any commercial use.
 
-**Inbound Contributor License Grant:** By submitting a pull request, patch, or code sample for inclusion in TekkSDR, you confirm that the contribution is your original work (and contains no GPL or third-party encumbered code), you retain your copyright, and you grant the maintainer (**Peter Javorský / OM7TEK**) a perpetual, worldwide, non-exclusive, irrevocable, royalty-free license to use, modify, distribute, and sublicense the contribution under both the public `PolyForm-Noncommercial-1.0.0` license and commercial licenses.
+**Inbound Contributor License Grant:** By submitting a pull request, patch, or code sample for inclusion in TekkSDR, you confirm that the contribution is your original work (and contains no GPL or third-party encumbered code), you retain your copyright, and you grant the maintainer (**OM7TEK**) a perpetual, worldwide, non-exclusive, irrevocable, royalty-free license to use, modify, distribute, and sublicense the contribution under both the public `PolyForm-Noncommercial-1.0.0` license and commercial licenses.

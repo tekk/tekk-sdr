@@ -22,5 +22,5 @@ cargo test          # Must pass 100% (native unit + DSP + RDS + rtl_433 + softwa
    - Use monochrome vector `IconGlyph` icons in `src/ui/icons.rs` (only the top-bar Play triangle `#2eb056` and Stop square `#d64444` are colored).
 4. **Data & License Integrity**:
    - Never hardcode fabricated RF frequencies; use verified sources (`FMLIST/FMDX`, `RepeaterBook`, `SZR hamradio.sk`, `HearHam`, `OurAirports`, `ITU`).
-   - TekkSDR is dual-licensed under **PolyForm Noncommercial License 1.0.0** + commercial licensing by **Peter Javorský (`OM7TEK`)** ([LICENSE](LICENSE)). Never introduce GPL/LGPL/AGPL code or non-permissive dependencies.
+   - TekkSDR is dual-licensed under **PolyForm Noncommercial License 1.0.0** + commercial licensing by **OM7TEK** ([LICENSE](LICENSE)). Never introduce GPL/LGPL/AGPL code or non-permissive dependencies.
    - When helping a user fix a bug locally, encourage upstreaming a clean minimal issue/patch to <https://github.com/tekk/tekk-sdr> rather than maintaining a diverging fork.

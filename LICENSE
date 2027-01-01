@@ -1,4 +1,4 @@
-Required Notice: Copyright (c) 2026 Peter Javorsky / OM7TEK (https://sdr.om7tek.com, https://om7tek.com)
+Required Notice: Copyright (c) 2026 OM7TEK (https://sdr.om7tek.com, https://om7tek.com)
 
 TekkSDR (including its pure-Rust WebAssembly DSP engine, WebUSB/WebHID SDR drivers, WFM RDS decoder,
 pure-Rust rtl_433 ISM decoders, and accompanying web assets in this repository) is dual-licensed:
@@ -14,8 +14,8 @@ pure-Rust rtl_433 ISM decoders, and accompanying web assets in this repository) 
    paid or ad-supported hosted service, or internal use by a for-profit business — requires a separate
    commercial license directly from the copyright holder:
 
-     Licensor: Peter Javorsky (OM7TEK)
-     Email:    tekk.sk@gmail.com
+     Licensor: OM7TEK
+     Contact:  https://www.om7tek.com/contact/
      Web:      https://om7tek.com  |  https://sdr.om7tek.com
      GitHub:   https://github.com/tekk
 
